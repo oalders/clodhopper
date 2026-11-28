@@ -1144,15 +1144,19 @@ func TestAgentRoster_ParkedSubagent(t *testing.T) {
 		ins(ts, sess, "UserPromptSubmit", "", p)
 	}
 	stop := func(ts, sess string) { ins(ts, sess, "Stop", "", "{}") }
-	// park: the subagent starts, launches a shell, and stops past
-	// subagentLaunchGrace (so its shell is dropped), then reports parked.
-	park := func(sess string, startAgo time.Duration) {
+	// parkAfter: the subagent starts, launches a shell a minute later, stops
+	// stopAfter after its start, then reports parked.
+	parkAfter := func(sess string, startAgo, stopAfter time.Duration) {
 		sub(at(startAgo), sess, "SubagentStart")
 		ins(at(startAgo-time.Minute), sess, "PostToolUse", "Bash", `{"agent_id":"a1","background_task_id":"b1"}`)
-		sub(at(startAgo-2*time.Minute), sess, "SubagentStop")
-		notify(at(startAgo-2*time.Minute), sess, true)
-		stop(at(startAgo-2*time.Minute), sess)
+		sub(at(startAgo-stopAfter), sess, "SubagentStop")
+		notify(at(startAgo-stopAfter), sess, true)
+		stop(at(startAgo-stopAfter), sess)
 	}
+	// park stops past subagentLaunchGrace, so its shell is dropped.
+	park := func(sess string, startAgo time.Duration) { parkAfter(sess, startAgo, 2*time.Minute) }
+	// parkKept stops 5s after the launch, within the grace, so its shell is kept.
+	parkKept := func(sess string) { parkAfter(sess, 10*time.Minute, time.Minute+5*time.Second) }
 
 	park("s-parked", 10*time.Minute)
 	// Parked hours ago and silent since: no freshness timeout applies.
@@ -1177,6 +1181,24 @@ func TestAgentRoster_ParkedSubagent(t *testing.T) {
 	// Resumed and running again: counted once, not as both live and parked.
 	park("s-resumed", 10*time.Minute)
 	sub(at(time.Minute), "s-resumed", "SubagentStart")
+	// Parked on a kept shell: a TaskStop or KillShell naming it ends it and its
+	// shell; one naming another id leaves both counted.
+	for _, c := range []struct{ sess, tool, payload string }{
+		{"s-taskstopped", "TaskStop", `{"tool_input":{"task_id":"a1"}}`},
+		{"s-killshelled", "KillShell", `{"tool_input":{"shell_id":"a1"}}`},
+		{"s-otherstop", "TaskStop", `{"tool_input":{"task_id":"zzz"}}`},
+	} {
+		parkKept(c.sess)
+		ins(at(4*time.Minute), c.sess, "PostToolUse", c.tool, c.payload)
+		stop(at(3*time.Minute), c.sess)
+	}
+	// Resumed (so live, not only parked) and blocked on a permission request,
+	// then stopped: its live entry, pending request and kept shell all go.
+	parkKept("s-resumedstop")
+	sub(at(time.Minute), "s-resumedstop", "SubagentStart")
+	sub(at(50*time.Second), "s-resumedstop", "PermissionRequest")
+	ins(at(40*time.Second), "s-resumedstop", "PostToolUse", "TaskStop", `{"tool_input":{"task_id":"a1"}}`)
+	stop(at(30*time.Second), "s-resumedstop")
 
 	agents, err := agentRoster(db, 16*time.Hour, 0, now)
 	if err != nil {
@@ -1189,18 +1211,23 @@ func TestAgentRoster_ParkedSubagent(t *testing.T) {
 	for sess, want := range map[string]struct {
 		status    string
 		subagents int
+		shells    int
 		since     time.Duration // ago; 0 = not checked
 	}{
-		"s-parked":    {statusSubagents, 1, 10 * time.Minute},
-		"s-quiet":     {statusSubagents, 1, 3 * time.Hour},
-		"s-reparked":  {statusSubagents, 1, 10 * time.Minute},
-		"s-finished":  {statusWaiting, 0, 0},
-		"s-restarted": {statusWaiting, 0, 0},
-		"s-resumed":   {statusSubagents, 1, 10 * time.Minute},
+		"s-parked":      {statusSubagents, 1, 0, 10 * time.Minute},
+		"s-quiet":       {statusSubagents, 1, 0, 3 * time.Hour},
+		"s-reparked":    {statusSubagents, 1, 0, 10 * time.Minute},
+		"s-finished":    {statusWaiting, 0, 0, 0},
+		"s-restarted":   {statusWaiting, 0, 0, 0},
+		"s-resumed":     {statusSubagents, 1, 0, 10 * time.Minute},
+		"s-taskstopped": {statusWaiting, 0, 0, 0},
+		"s-killshelled": {statusWaiting, 0, 0, 0},
+		"s-otherstop":   {statusSubagents, 1, 1, 10 * time.Minute},
+		"s-resumedstop": {statusWaiting, 0, 0, 0},
 	} {
 		a := got[sess]
-		if a.Status != want.status || a.Subagents != want.subagents {
-			t.Errorf("%s: want %q with %d subagents, got %q with %d", sess, want.status, want.subagents, a.Status, a.Subagents)
+		if a.Status != want.status || a.Subagents != want.subagents || a.Shells != want.shells {
+			t.Errorf("%s: want %q with %d subagents, %d shells, got %q with %d, %d", sess, want.status, want.subagents, want.shells, a.Status, a.Subagents, a.Shells)
 		}
 		if want.since != 0 && a.SubagentSince != now.Add(-want.since).Unix() {
 			t.Errorf("%s: SubagentSince %d, want %d", sess, a.SubagentSince, now.Add(-want.since).Unix())

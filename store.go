@@ -891,7 +891,7 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 		// parked: agent_id -> firstStart of a subagent whose latest notification
 		// to the main agent was interim (it stopped with its own background work
 		// still running). It is still running however quiet it goes, so it counts
-		// until its final notification or a restart.
+		// until its final notification, a TaskStop/KillShell naming it, or a restart.
 		parked map[string]time.Time
 	}
 	byID := map[string]*state{}
@@ -912,6 +912,14 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 		if key, ok := startKey[sess]; ok {
 			paneStarts[key] = slices.DeleteFunc(paneStarts[key], func(st start) bool { return st.sess == sess })
 			delete(startKey, sess)
+		}
+	}
+	// Drops the background shells a subagent started; they end when it does.
+	dropOwnedShells := func(s *state, owner string) {
+		for id, sh := range s.shells {
+			if sh.owner == owner {
+				delete(s.shells, id)
+			}
 		}
 	}
 	for seq := 0; rows.Next(); seq++ {
@@ -1006,11 +1014,7 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 				t, err := time.Parse(time.RFC3339, ts)
 				// A parked stop keeps all its shells, not just the latest launch's; TaskStop, restart or staleShell bound them.
 				if launch, ok := s.lastLaunch[agentID]; !ok || err != nil || t.Sub(launch) > subagentLaunchGrace {
-					for id, sh := range s.shells {
-						if sh.owner == agentID {
-							delete(s.shells, id)
-						}
-					}
+					dropOwnedShells(s, agentID)
 				}
 				delete(s.lastLaunch, agentID)
 			}
@@ -1047,6 +1051,14 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 		}
 		if shellEnd != "" && (etype == "UserPromptSubmit" || tool == "TaskStop" || tool == "KillShell") {
 			delete(s.shells, shellEnd)
+		}
+		// Stopping a parked subagent ends it (resumed or not) and the background work it parked on.
+		if _, ok := s.parked[shellEnd]; ok && (tool == "TaskStop" || tool == "KillShell") {
+			dropOwnedShells(s, shellEnd)
+			delete(s.parked, shellEnd)
+			delete(s.firstStart, shellEnd)
+			delete(s.subs, shellEnd)
+			delete(s.subPerms, shellEnd)
 		}
 		// A subagent reports to the main agent at every stop, as a task
 		// notification naming its agent id. An interim one (parked) keeps it
@@ -1216,7 +1228,7 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 				a.SubagentAge = humanizeSeconds(int(max(0, now.Unix()-a.SubagentSince)))
 				// Only shells decide: a hung shell holds the row forever, while a
 				// subagent that goes silent stops counting above unless it is parked
-				// (its final notification ends that, as a restart does).
+				// (its final notification ends that, as a TaskStop naming it or a restart does).
 				// A subagent's shell can start after the main agent went quiet, so its age is checked too.
 				if staleShell > 0 && oldestID != "" && time.Duration(idleSeconds(s.mainTS, now))*time.Second >= staleShell && now.Sub(oldest.start) >= staleShell {
 					a.Status, a.StatusRank = statusShellStuck, 1
