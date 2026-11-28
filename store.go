@@ -891,7 +891,7 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 		// parked: agent_id -> firstStart of a subagent whose latest notification
 		// to the main agent was interim (it stopped with its own background work
 		// still running). It is still running however quiet it goes, so it counts
-		// until its final notification or a restart.
+		// until its final notification, a TaskStop/KillShell naming it, or a restart.
 		parked map[string]time.Time
 	}
 	byID := map[string]*state{}
@@ -1047,6 +1047,16 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 		}
 		if shellEnd != "" && (etype == "UserPromptSubmit" || tool == "TaskStop" || tool == "KillShell") {
 			delete(s.shells, shellEnd)
+		}
+		// Stopping a parked subagent ends it and the background work it parked on.
+		if _, ok := s.parked[shellEnd]; ok && (tool == "TaskStop" || tool == "KillShell") {
+			for id, sh := range s.shells {
+				if sh.owner == shellEnd {
+					delete(s.shells, id)
+				}
+			}
+			delete(s.parked, shellEnd)
+			delete(s.firstStart, shellEnd)
 		}
 		// A subagent reports to the main agent at every stop, as a task
 		// notification naming its agent id. An interim one (parked) keeps it
@@ -1216,7 +1226,7 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 				a.SubagentAge = humanizeSeconds(int(max(0, now.Unix()-a.SubagentSince)))
 				// Only shells decide: a hung shell holds the row forever, while a
 				// subagent that goes silent stops counting above unless it is parked
-				// (its final notification ends that, as a restart does).
+				// (its final notification ends that, as a TaskStop naming it or a restart does).
 				// A subagent's shell can start after the main agent went quiet, so its age is checked too.
 				if staleShell > 0 && oldestID != "" && time.Duration(idleSeconds(s.mainTS, now))*time.Second >= staleShell && now.Sub(oldest.start) >= staleShell {
 					a.Status, a.StatusRank = statusShellStuck, 1

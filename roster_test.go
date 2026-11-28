@@ -1177,6 +1177,14 @@ func TestAgentRoster_ParkedSubagent(t *testing.T) {
 	// Resumed and running again: counted once, not as both live and parked.
 	park("s-resumed", 10*time.Minute)
 	sub(at(time.Minute), "s-resumed", "SubagentStart")
+	// Parked on a kept shell, then stopped by the main agent: it and its shell go.
+	sub(at(10*time.Minute), "s-taskstopped", "SubagentStart")
+	ins(at(9*time.Minute), "s-taskstopped", "PostToolUse", "Bash", `{"agent_id":"a1","background_task_id":"b1"}`)
+	sub(at(9*time.Minute-5*time.Second), "s-taskstopped", "SubagentStop")
+	notify(at(9*time.Minute-5*time.Second), "s-taskstopped", true)
+	stop(at(9*time.Minute-5*time.Second), "s-taskstopped")
+	ins(at(4*time.Minute), "s-taskstopped", "PostToolUse", "TaskStop", `{"tool_input":{"task_id":"a1"}}`)
+	stop(at(3*time.Minute), "s-taskstopped")
 
 	agents, err := agentRoster(db, 16*time.Hour, 0, now)
 	if err != nil {
@@ -1191,16 +1199,20 @@ func TestAgentRoster_ParkedSubagent(t *testing.T) {
 		subagents int
 		since     time.Duration // ago; 0 = not checked
 	}{
-		"s-parked":    {statusSubagents, 1, 10 * time.Minute},
-		"s-quiet":     {statusSubagents, 1, 3 * time.Hour},
-		"s-reparked":  {statusSubagents, 1, 10 * time.Minute},
-		"s-finished":  {statusWaiting, 0, 0},
-		"s-restarted": {statusWaiting, 0, 0},
-		"s-resumed":   {statusSubagents, 1, 10 * time.Minute},
+		"s-parked":      {statusSubagents, 1, 10 * time.Minute},
+		"s-quiet":       {statusSubagents, 1, 3 * time.Hour},
+		"s-reparked":    {statusSubagents, 1, 10 * time.Minute},
+		"s-finished":    {statusWaiting, 0, 0},
+		"s-restarted":   {statusWaiting, 0, 0},
+		"s-resumed":     {statusSubagents, 1, 10 * time.Minute},
+		"s-taskstopped": {statusWaiting, 0, 0},
 	} {
 		a := got[sess]
 		if a.Status != want.status || a.Subagents != want.subagents {
 			t.Errorf("%s: want %q with %d subagents, got %q with %d", sess, want.status, want.subagents, a.Status, a.Subagents)
+		}
+		if sess == "s-taskstopped" && a.Shells != 0 {
+			t.Errorf("%s: want 0 shells, got %d", sess, a.Shells)
 		}
 		if want.since != 0 && a.SubagentSince != now.Add(-want.since).Unix() {
 			t.Errorf("%s: SubagentSince %d, want %d", sess, a.SubagentSince, now.Add(-want.since).Unix())
