@@ -1192,9 +1192,11 @@ func TestAgentRoster_ParkedSubagent(t *testing.T) {
 		ins(at(4*time.Minute), c.sess, "PostToolUse", c.tool, c.payload)
 		stop(at(3*time.Minute), c.sess)
 	}
-	// Resumed (so live, not only parked), then stopped: no longer counted at all.
-	park("s-resumedstop", 10*time.Minute)
+	// Resumed (so live, not only parked) and blocked on a permission request,
+	// then stopped: its live entry, pending request and kept shell all go.
+	parkKept("s-resumedstop")
 	sub(at(time.Minute), "s-resumedstop", "SubagentStart")
+	sub(at(50*time.Second), "s-resumedstop", "PermissionRequest")
 	ins(at(40*time.Second), "s-resumedstop", "PostToolUse", "TaskStop", `{"tool_input":{"task_id":"a1"}}`)
 	stop(at(30*time.Second), "s-resumedstop")
 

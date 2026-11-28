@@ -1059,7 +1059,6 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 			delete(s.firstStart, shellEnd)
 			delete(s.subs, shellEnd)
 			delete(s.subPerms, shellEnd)
-			delete(s.lastLaunch, shellEnd)
 		}
 		// A subagent reports to the main agent at every stop, as a task
 		// notification naming its agent id. An interim one (parked) keeps it
