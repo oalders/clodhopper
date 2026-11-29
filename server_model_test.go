@@ -1,9 +1,12 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestModelTally(t *testing.T) {
@@ -162,5 +165,58 @@ func TestSessionCh_LeavesRoomForModelChip(t *testing.T) {
 	}
 	if got := sessionCh(nil, []ledgerRow{{Agent: Agent{TmuxSession: "abcdef", ModelLabel: "Fable 5.2"}}}); got != plain {
 		t.Errorf("ledger rows show no chip, so sessionCh = %d, want %d", got, plain)
+	}
+}
+
+// buildDashboardData tallies the rows the heading counts: after the source
+// filter, with a live queued row in and a ledger row whose pane is gone out.
+func TestBuildDashboardData_ModelTallyMatchesCount(t *testing.T) {
+	db := openTestDB(t)
+	now := time.Now()
+	ts := now.UTC().Format(time.RFC3339)
+	ins := func(app, sess, cwd, pane, model string) {
+		t.Helper()
+		ev := Event{TS: ts, SourceApp: app, SessionID: sess, Cwd: cwd, TmuxPane: pane, EventType: "SessionStart", PayloadJSON: "{}"}
+		if pane != "" {
+			ev.TmuxSession = "work"
+		}
+		if model != "" {
+			ev.PayloadJSON = `{"model":"` + model + `"}`
+		}
+		for _, etype := range []string{"SessionStart", "Stop"} {
+			ev.EventType = etype
+			if err := insertEvent(db, ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	ins("x", "fable", "", "%1", "claude-fable-5-2")
+	ins("x", "plain", "", "", "")
+	ins("x", "q", "/q", "%3", "claude-haiku-5-5")
+	ins("x", "gone", "/g", "%4", "claude-opus-5-5")
+	ins("y", "other", "", "", "claude-opus-5-5")
+	// Every memo stamped an hour ahead, so neither tmux, /proc nor gh is ever run.
+	cache := &paneCache{set: map[string]livePane{"%1": {session: "work", pid: 4242}, "%3": {session: "work", pid: 4243}}, at: now.Add(time.Hour)}
+	cache.memo = paneMem{kb: map[string]int64{}, at: now.Add(time.Hour)}
+	ci := newCICache(nil)
+	ci.m["/q"] = cwdEntry[ciResult]{val: ciResult{Queue: "queued", QueuePos: 1}, at: now.Add(time.Hour)}
+	l, _ := testLedger(nil)
+	l.record([]Agent{queuedRow("gone")}, now) // %4 is not live: only the ledger keeps it
+
+	r := httptest.NewRequest(http.MethodGet, "/?source_app=x", nil)
+	data, err := buildDashboardData(r, db, ci, &peekConfig{cache: cache}, &actionConfig{ledger: l})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []modelCount{
+		{Label: "Fable 5.2", Tier: modelTierTop, Count: 1},
+		{Label: "Haiku 5.5", Tier: modelTierStd, Count: 1},
+		{Label: "unknown", Count: 1},
+	}
+	if !reflect.DeepEqual(data.ModelTally, want) {
+		t.Errorf("ModelTally = %+v\nwant %+v", data.ModelTally, want)
+	}
+	if data.AgentCount != 3 {
+		t.Errorf("AgentCount = %d, want 3, the rows the tally covers", data.AgentCount)
 	}
 }
