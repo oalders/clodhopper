@@ -236,3 +236,20 @@ func TestScrubPayload_ParkedSubagentNotification(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubPayload_KeepsModelKeys(t *testing.T) {
+	raw := []byte(`{"hook_event_name":"PostModelSwitch","model":"claude-fable-5-2[1m]","to_model":"claude-opus-5-5","from_model":"claude-fable-5-2","transcript_path":"/x/secret.jsonl"}`)
+	var got map[string]any
+	if err := json.Unmarshal([]byte(scrubPayload(raw)), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"model": "claude-fable-5-2[1m]", "to_model": "claude-opus-5-5", "from_model": "claude-fable-5-2"}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v, want %q", k, got[k], v)
+		}
+	}
+	if _, ok := got["transcript_path"]; ok {
+		t.Error("transcript_path survived")
+	}
+}
