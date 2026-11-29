@@ -56,6 +56,8 @@
       --background: #5b9bd5; --working: #3fb950; --idle: #7d8590;
       --ok: #3fb950; --fail: #f85149; --fail-bg: rgba(248, 81, 73, .13);
       --pending: #d29922; --none: #6b7785;
+      /* model tiers: fable/mythos, then opus; cheaper models stay muted (--text-3) */
+      --model-top: #a371f7; --model-high: #39c5cf;
       --shadow-sm: 0 1px 2px rgba(0, 0, 0, .40), 0 1px 1px rgba(0, 0, 0, .24);
       --shadow-focus: 0 0 0 3px var(--focus-ring);
       /* --background is the blue "background" status hue, not the page --bg. Resolved on <html>, so light's --surface applies. */
@@ -72,6 +74,7 @@
       --background: #3a6ea5; --working: #1a7f37; --idle: #818b98;
       --ok: #1a7f37; --fail: #cf222e; --fail-bg: rgba(207, 34, 46, .08);
       --pending: #9a6700; --none: #818b98;
+      --model-top: #8250df; --model-high: #1b7c83;
       --shadow-sm: 0 1px 2px rgba(140, 149, 159, .20), 0 1px 1px rgba(140, 149, 159, .12);
     }
 
@@ -256,6 +259,18 @@
     /* The flexible session column ellipsizes (th,td already sets overflow:hidden
        + text-overflow:ellipsis) so a long name never breaks the fixed layout. */
     td.tmux { white-space: nowrap; color: var(--text-2); }
+    /* The model chip after the session name, tinted by how expensive the model
+       family is; sessionCh leaves the column room for it. */
+    .modelchip {
+      margin-left: 6px; padding: 0 5px; border-radius: var(--radius-pill);
+      font-size: var(--fs-xs); white-space: nowrap; color: var(--text-3);
+      background: color-mix(in srgb, currentColor 14%, transparent);
+    }
+    .modelchip.tier-top, .modeltally .tier-top { color: var(--model-top); }
+    .modelchip.tier-high, .modeltally .tier-high { color: var(--model-high); }
+    /* Sits beside the heading, not centred between it and the memory figure;
+       it may wrap where the row is too narrow for every model. */
+    .modeltally { margin-right: auto; min-width: 0; white-space: normal; }
     td.launcher, th.launcher { padding-left: 0; padding-right: 0; text-align: center; }
     /* The roster's shared controls cell (class "actions"; the queue card's reuses
        it) holds the live-pane peek toggle and the merge "⋯ actions" toggle as
@@ -3126,6 +3141,10 @@
 {{/* claudetag is the session-name tag. It sits INSIDE the path button, so it flows
      after the branch's last word (a sibling would follow the button's box, not its
      text); being a span, not a nested button, it is mouse-only. */}}
+{{/* modelchip is the tinted model label after a row's session name; a row
+     whose session never reported a model gets none. */}}
+{{ define "modelchip" }}{{ if .ModelLabel }}<span class="modelchip tier-{{ .ModelTier }}" title="{{ .Model }}">{{ .ModelLabel }}</span>{{ end }}{{ end }}
+
 {{ define "claudetag" }}{{ with .ClaudeName }}<span class="copyname" data-session="{{ $.SessionID }}" data-name="{{ . }}" title="{{ . }}"><svg class="tagicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 2.5v4.6l7.4 7.4 5.6-5.6-7.4-7.4H2.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><circle cx="5" cy="5" r="1.2" fill="currentColor"/></svg><span class="copyicon" aria-hidden="true">⧉</span></span>{{ end }}{{ end }}
 
 {{/* branchcellroster is the roster's branch <td>. Grouped rows carry a
@@ -3173,6 +3192,7 @@
   <section class="ck-card">
     <div class="ck-cardhead">
       <h2>{{ .AgentCount }} Agent{{ if ne .AgentCount 1 }}s{{ end }} (live + waiting on you)</h2>
+      {{ if .ModelTally }}<span title="agents per main-agent model, most expensive first; unknown = the session never reported one" class="ck-cardmeta modeltally">{{ range $i, $m := .ModelTally }}{{ if $i }} · {{ end }}<span{{ if $m.Tier }} class="tier-{{ $m.Tier }}"{{ end }}>{{ $m.Count }} {{ $m.Label }}</span>{{ end }}</span>{{ end }}
       {{ with .AgentMemKB }}<span class="ck-cardmeta" title="memory of these agents' process trees: PSS per process on Linux (RSS where PSS is unreadable), RSS elsewhere">{{ memSize . }}</span>{{ end }}
     </div>
     {{ if .Agents }}
@@ -3198,7 +3218,7 @@
           <td class="idle" data-label="idle" data-since="{{ .IdleSince }}">{{ .Idle }}</td>
           {{ if $.Debug }}<td class="sess" data-label="id">{{ if .SessionID }}<span class="chip" style="background: {{ index $.SessColors .SessionID }}"></span>{{ $short := short .SessionID }}{{ with .ClaudeName }}<span title="{{ . }} ({{ $short }})">{{ . }}</span>{{ else }}{{ $short }}{{ end }}{{ else }}—{{ end }}</td><td class="mem" data-label="mem">{{ if .MemKB }}{{ memSize .MemKB }}{{ else }}—{{ end }}</td>{{ end }}
           {{ if or $.PeekEnabled $.ExecEnabled }}<td class="actions" data-label="actions"><div class="ctrlwrap">{{ $peek := and $.PeekEnabled .LiveTmux }}{{ $act := and $.ExecEnabled .SessionID }}{{ if $peek }}{{ template "peekbtn" . }}{{ end }}{{ if $act }}<button type="button" class="actbtn" data-actions="{{ .SessionID }}" aria-expanded="false" aria-controls="actrow-{{ .SessionID }}" aria-label="actions" title="monitor ci · + watcher · rebase · reload plugins · end · squash · admin · close · ready · mark blocked"><span class="actdots" aria-hidden="true">⋯</span><span class="actword">actions</span></button>{{ end }}{{ if and (not $peek) (not $act) }}—{{ end }}</div></td>{{ end }}
-          <td class="tmux" data-label="session"{{ if .TmuxSession }} title="{{ .TmuxSession }}"{{ end }}>{{ if .TmuxSession }}{{ .TmuxSession }}{{ else }}—{{ end }}</td>
+          <td class="tmux" data-label="session"{{ if .TmuxSession }} title="{{ .TmuxSession }}"{{ end }}>{{ if .TmuxSession }}{{ .TmuxSession }}{{ else }}—{{ end }}{{ template "modelchip" . }}</td>
         </tr>
         {{ if and $.PeekEnabled .LiveTmux }}<tr class="panerow" hidden id="panerow-{{ .SessionID }}" data-peek-row="{{ .SessionID }}"><td colspan="{{ if $.Debug }}11{{ else }}9{{ end }}"><pre class="panecap" tabindex="0" aria-label="pane capture"></pre></td></tr>{{ end }}
         {{ if and $.ExecEnabled .SessionID }}<tr class="actrow" hidden id="actrow-{{ .SessionID }}" data-actions-row="{{ .SessionID }}"><td colspan="{{ if $.Debug }}11{{ else }}9{{ end }}"><div class="actpanel">
@@ -3266,7 +3286,7 @@
           <td data-label="app">{{ .SourceApp }}</td>
           <td class="ci" data-label="queue"><span class="cibadge queue{{ if eq .CIQueue "queue-failing" }} failing{{ end }}{{ if .CIQueueStuck }} stuck{{ end }}" aria-hidden="true">{{ .CIQueuePos }}</span></td>
           <td data-label="detail">{{ if .CIQueueStuck }}likely stalled · {{ end }}{{ .CIQueueLabel }}{{ template "blockchip" (blockChip . $.ExecEnabled) }}</td>
-          <td class="tmux" data-label="session"{{ if .TmuxSession }} title="{{ .TmuxSession }}"{{ end }}>{{ if .TmuxSession }}{{ .TmuxSession }}{{ else }}—{{ end }}</td>
+          <td class="tmux" data-label="session"{{ if .TmuxSession }} title="{{ .TmuxSession }}"{{ end }}>{{ if .TmuxSession }}{{ .TmuxSession }}{{ else }}—{{ end }}{{ template "modelchip" . }}</td>
           {{ if or $.PeekEnabled $.ExecEnabled }}<td class="actions" data-label="actions"><div class="ctrlwrap">{{ $peek := and $.PeekEnabled .LiveTmux }}{{ $act := and $.ExecEnabled .SessionID }}{{ if $peek }}{{ template "peekbtn" . }}{{ end }}{{ if $act }}<span class="actgroup rowform" data-session="{{ .SessionID }}" data-branch="{{ if .Branch }}{{ .Branch }}{{ else if .BranchGuess }}{{ .BranchGuess }}{{ end }}"><button type="button" class="pract" data-action="end" aria-label="end{{ if .Branch }} {{ .Branch }}{{ else if .BranchGuess }} {{ .BranchGuess }}{{ end }} — dismiss this row from the dashboard" title="dismiss this row from the dashboard (does not touch the agent)">end</button><span class="actmsg"></span></span>{{ end }}{{ if and (not $peek) (not $act) }}—{{ end }}</div></td>{{ end }}
         </tr>
         {{ if and $.PeekEnabled .LiveTmux }}<tr class="panerow" hidden id="panerow-{{ .SessionID }}" data-peek-row="{{ .SessionID }}"><td colspan="6"><pre class="panecap" tabindex="0" aria-label="pane capture"></pre></td></tr>{{ end }}

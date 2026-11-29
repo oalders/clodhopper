@@ -50,6 +50,9 @@ var payloadAllow = map[string]bool{
 	"matcher":           true,
 	"stop_hook_active":  true,
 	"duration_ms":       true,
+	"model":             true, // SessionStart: the main agent's model id
+	"to_model":          true, // PostModelSwitch: the model the session switched to
+	"from_model":        true, // PostModelSwitch: the model it left
 	"tool_input":        true, // recursed into via toolInputAllow
 }
 

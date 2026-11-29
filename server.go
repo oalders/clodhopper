@@ -116,7 +116,13 @@ func ciMarkSlots(agents []Agent) int {
 func sessionCh(agents []Agent, ledger []ledgerRow) int {
 	longest := 0
 	for _, a := range agents {
-		longest = max(longest, utf8.RuneCountInString(a.TmuxSession))
+		w := utf8.RuneCountInString(a.TmuxSession)
+		if a.ModelLabel != "" {
+			// The model chip follows the name in the same cell (ledger rows
+			// show none), so a clipped column would hide the chip first.
+			w += utf8.RuneCountInString(a.ModelLabel) + modelChipPadCh
+		}
+		longest = max(longest, w)
 	}
 	for _, r := range ledger {
 		longest = max(longest, utf8.RuneCountInString(r.TmuxSession))
@@ -289,11 +295,12 @@ func assignSessColors(agents []Agent, events []Event) map[string]string {
 // dashboardData is the view model rendered by the dashboard template.
 type dashboardData struct {
 	Agents         []Agent
-	QueuedAgents   []Agent     // every merge-queue row, folded under the roster; see splitQueued
-	QueueNextETA   string      // earliest queued ETA as an etaPhrase; "" when none is known
-	LedgerRows     []ledgerRow // rows that left the merge queue, kept in its table until dismissed; see queueLedger
-	AgentCount     int         // the heading's count; see agentTotals
-	AgentMemKB     int64       // KiB of those agents' process trees; 0 when unknown
+	QueuedAgents   []Agent      // every merge-queue row, folded under the roster; see splitQueued
+	QueueNextETA   string       // earliest queued ETA as an etaPhrase; "" when none is known
+	LedgerRows     []ledgerRow  // rows that left the merge queue, kept in its table until dismissed; see queueLedger
+	AgentCount     int          // the heading's count; see agentTotals
+	ModelTally     []modelCount // the heading's per-model breakdown of AgentCount; see modelTally
+	AgentMemKB     int64        // KiB of those agents' process trees; 0 when unknown
 	Activity       []SourceCount
 	Events         []Event
 	EventRows      []EventRow // Events folded for display; see foldToolEvents
@@ -1226,7 +1233,9 @@ func buildDashboardData(r *http.Request, db *sql.DB, ci *cwdCache[ciResult], pee
 	// Not LiveTmux, which only peek sets: the count and memory cover every live pane.
 	livePanes := map[string]string{} // session id → its live pane
 	var mem map[string]int64
+	models := map[string]string{} // session id → its model id, for the heading's tally
 	for i, a := range agents {
+		models[a.SessionID] = a.Model
 		if a.TmuxPane != "" && peek.cache.live(a.TmuxPane, now) {
 			if mem == nil {
 				mem = peek.cache.mem(now)
@@ -1355,6 +1364,7 @@ func buildDashboardData(r *http.Request, db *sql.DB, ci *cwdCache[ciResult], pee
 	data.filterRows(source, branch)
 	data.Agents = nestBlocked(data.Agents) // after filterRows, so a filtered-out blocker leaves no orphan indent
 	data.AgentCount, data.AgentMemKB = agentTotals(data, livePanes, mem)
+	data.ModelTally = modelTally(countedSessions(data, livePanes), models)
 	data.QueueNextETA = queueNextETA(data.QueuedAgents, now)
 	data.Signature = viewSignature(data)
 	return data, nil
@@ -1380,6 +1390,21 @@ func (d *dashboardData) filterRows(source, branch string) {
 // pane), since carryOver treats an off-roster session as gone; it sums mem over
 // the counted rows' panes, each pane once since rows may share one.
 func agentTotals(d dashboardData, livePanes map[string]string, mem map[string]int64) (int, int64) {
+	ids := countedSessions(d, livePanes)
+	var kb int64
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if p, ok := livePanes[id]; ok && !seen[p] {
+			seen[p] = true
+			kb += mem[p]
+		}
+	}
+	return len(ids), kb
+}
+
+// countedSessions lists the session id of each row agentTotals counts, one per
+// row, so the per-model tally covers exactly the heading's agent count.
+func countedSessions(d dashboardData, livePanes map[string]string) []string {
 	ids := make([]string, 0, len(d.Agents)+len(d.QueuedAgents)+len(d.LedgerRows))
 	for _, a := range d.Agents {
 		ids = append(ids, a.SessionID)
@@ -1394,15 +1419,7 @@ func agentTotals(d dashboardData, livePanes map[string]string, mem map[string]in
 			ids = append(ids, r.SessionID)
 		}
 	}
-	var kb int64
-	seen := map[string]bool{}
-	for _, id := range ids {
-		if p, ok := livePanes[id]; ok && !seen[p] {
-			seen[p] = true
-			kb += mem[p]
-		}
-	}
-	return len(ids), kb
+	return ids
 }
 
 // rosterBranches lists the branch dropdown's options: the live roster's branches
@@ -1444,6 +1461,9 @@ func viewSignature(d dashboardData) string {
 	fmt.Fprintf(h, "|n:%q", d.QueueNextETA)
 	fmt.Fprintf(h, "|g:%t", d.GHRateLimited)
 	fmt.Fprintf(h, "|t:%d:%s", d.AgentCount, memBucket(d.AgentMemKB))
+	for _, c := range d.ModelTally {
+		fmt.Fprintf(h, "|m:%q:%d", c.Label, c.Count)
+	}
 
 	// The section tag makes a row moving between the roster and the queue repaint.
 	for _, sec := range []struct {
@@ -1472,6 +1492,8 @@ func viewSignature(d dashboardData) string {
 			fmt.Fprintf(h, "|%s:%q:%q:%q:%q:%q:%q:%q:%q:%d:%d:%t:%t:%q:%q:%d:%d:%d:%t:%q:%q:%d:%d:%d:%q:%q:%q", sec.tag, a.SessionID, a.TmuxSession, a.SourceApp, a.Branch, a.Cwd, a.Status, a.Doing, a.CI, a.CIFails, a.CIPasses, a.CIConflict, a.CIDraft, a.CIDone, a.CIQueue, a.CIQueuePos, a.CIQueueETA, a.CIQueueSince, a.CIQueueStuck, a.CIQueueReason, a.Launcher, a.Subagents, a.Shells, a.SubagentSince, a.Worktree, a.BlockedOn, a.BlockedOnSession)
 			// ClaudeName is the name button's copy target, so a quiet row must repaint when it appears or changes.
 			fmt.Fprintf(h, ":%q", a.ClaudeName)
+			// Model feeds the model chip, which a /model switch changes on an otherwise quiet row.
+			fmt.Fprintf(h, ":%q", a.Model)
 			if d.Debug { // only the debug view renders the per-row mem cell
 				fmt.Fprintf(h, ":%s", memBucket(a.MemKB))
 			}

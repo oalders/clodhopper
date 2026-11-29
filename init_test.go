@@ -94,16 +94,16 @@ func TestMergeClodhopperHooks_AddsMessageDisplayToOldInstall(t *testing.T) {
 			hooks[ev] = []any{hookGroup(testCmd)}
 		}
 	}
-	if len(hooks) != 12 {
-		t.Fatalf("seeded %d events, want the previous 12", len(hooks))
+	if len(hooks) != len(clodhopperEvents)-1 {
+		t.Fatalf("seeded %d events, want every event but MessageDisplay", len(hooks))
 	}
 	settings := map[string]any{"hooks": hooks}
 	added, skipped, err := mergeClodhopperHooks(settings, testCmd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if added != 1 || skipped != 12 {
-		t.Fatalf("added=%d skipped=%d, want 1/12", added, skipped)
+	if added != 1 || skipped != len(clodhopperEvents)-1 {
+		t.Fatalf("added=%d skipped=%d, want 1 added and the rest skipped", added, skipped)
 	}
 	if groups, ok := hooks["MessageDisplay"].([]any); !ok || len(groups) != 1 {
 		t.Fatalf("MessageDisplay not wired: %v", hooks["MessageDisplay"])
@@ -400,5 +400,15 @@ func TestRun_InitDispatchesToRunInit(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if code := run([]string{"init", "--project", "--source-app", "demo", "--dry-run"}); code != 0 {
 		t.Errorf("run init --dry-run = %d, want 0", code)
+	}
+}
+
+func TestClodhopperEvents_IncludesPostModelSwitch(t *testing.T) {
+	found := false
+	for _, ev := range clodhopperEvents {
+		found = found || ev == "PostModelSwitch"
+	}
+	if !found {
+		t.Error("PostModelSwitch is not wired by init, so a mid-session model switch is never captured")
 	}
 }

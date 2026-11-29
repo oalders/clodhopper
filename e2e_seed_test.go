@@ -78,6 +78,9 @@ func TestE2ESeed(t *testing.T) {
 	add(30*time.Second, appA, longBranch, "worktree-subagents", sub, "Stop", "", "")
 
 	// One row per remaining status, across both apps and several branches.
+	// model.spec.ts: two sessions that reported their model at start; every other row reports none.
+	add(time.Minute, appA, longBranch, "worktree-working", "e2e-working-0000-1111-2222-333333333333", "SessionStart", "", `{"model":"claude-fable-5-2[1m]"}`)
+	add(5*time.Minute, appB, "main", "worktree-needs", "e2e-needs-0000-1111-2222-333333333333", "SessionStart", "", `{"model":"claude-haiku-5-5"}`)
 	add(5*time.Second, appA, longBranch, "worktree-working", "e2e-working-0000-1111-2222-333333333333", "PreToolUse", "Edit", "")
 	add(2*time.Minute, appA, "main", "worktree-approval", "e2e-approval-0000-1111-2222-333333333333", "PermissionRequest", "Bash", "")
 	add(3*time.Minute, appB, "feature/another-long-branch-name-for-the-second-app", "worktree-input", "e2e-input-0000-1111-2222-333333333333", "PermissionRequest", "AskUserQuestion", "")

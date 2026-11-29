@@ -45,6 +45,7 @@ var clodhopperEvents = []string{
 	"Stop", "Notification", "PermissionRequest",
 	"SubagentStart", "SubagentStop", "PreCompact",
 	"MessageDisplay",
+	"PostModelSwitch",
 }
 
 // hookGroup returns one matcher-less hook group ({"hooks":[{...}]}) for command.
