@@ -395,6 +395,27 @@ may mix both), RSS elsewhere.
 The total repaints only when it crosses a 256 MiB step, so a small change can lag.
 The debug view adds a per-agent `mem` column.
 
+### Which model each agent runs
+
+Each roster and merge-queue row shows its main agent's model as a small chip
+after the session name ("Fable 5.2"; the tooltip has the full model id), and the
+roster heading tallies them ("2 Fable 5.2 · 1 Opus 5.5 · 3 Haiku 5.5 · 1
+unknown"), most expensive first, so a glance says how many costly agents are
+running. Fable and Mythos get one tint, Opus another, and everything else stays
+muted. The tally covers the same rows as the agent count and adds up to it. A
+phone has no session column, so it shows the tally only.
+
+The model comes from the session's `SessionStart` hook and is updated by
+`PostModelSwitch` (`/model`, an automatic fallback, a restore on resume). Claude
+Code does not always report it: `claude -p` sessions never do, and a session may
+start without one after `/clear` or a recovery. Those rows get no chip and count
+as **unknown**; they are never guessed, and never left out. Subagent models are
+not shown, and the chip names a model, not what the session has spent.
+
+Installs wired before this feature lack the `PostModelSwitch` hook: re-run
+`clodhopper init` to add it. Sessions already running show a model only after
+they next start or switch.
+
 ### Filtering the board
 
 The **filters** strip's `source_app` and `branch` dropdowns narrow the roster,

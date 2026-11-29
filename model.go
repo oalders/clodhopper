@@ -112,3 +112,7 @@ func modelName(id string) string {
 	}
 	return name
 }
+
+// modelChipPadCh is the room, in ch, the roster's session column leaves for a
+// model chip beyond its label: the gap before it and its own side padding.
+const modelChipPadCh = 3

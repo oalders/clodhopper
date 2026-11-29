@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -91,5 +92,75 @@ func TestViewSignature_TracksModel(t *testing.T) {
 	b := dashboardData{ModelTally: []modelCount{{Label: "Opus 5.5", Tier: modelTierHigh, Count: 2}}}
 	if viewSignature(a) == viewSignature(b) {
 		t.Error("the tally changed but the signature did not")
+	}
+}
+
+// The roster shows each known model as a tinted chip in the session cell and
+// tallies them in the heading; a row with no known model gets no chip but is
+// still counted, as "unknown".
+func TestDashboard_ModelChipAndTally(t *testing.T) {
+	html := renderDashboard(t, dashboardData{
+		AgentCount: 3,
+		Agents: []Agent{
+			{SessionID: "s1", SourceApp: "a", Branch: "x", TmuxSession: "one", Model: "claude-fable-5-2[1m]", ModelLabel: "Fable 5.2", ModelTier: modelTierTop},
+			{SessionID: "s2", SourceApp: "a", Branch: "y", TmuxSession: "two", Model: "claude-haiku-5-5", ModelLabel: "Haiku 5.5", ModelTier: modelTierStd},
+			{SessionID: "s3", SourceApp: "a", Branch: "z", TmuxSession: "three"},
+		},
+		ModelTally: []modelCount{
+			{Label: "Fable 5.2", Tier: modelTierTop, Count: 1},
+			{Label: "Haiku 5.5", Tier: modelTierStd, Count: 1},
+			{Label: "unknown", Count: 1},
+		},
+	})
+	for _, want := range []string{
+		`class="modelchip tier-top" title="claude-fable-5-2[1m]">Fable 5.2<`,
+		`class="modelchip tier-std" title="claude-haiku-5-5">Haiku 5.5<`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("dashboard is missing %s", want)
+		}
+	}
+	if n := strings.Count(html, `class="modelchip`); n != 2 {
+		t.Errorf("%d model chips rendered, want 2 (none for the row with no model)", n)
+	}
+	_, tally, ok := strings.Cut(html, `modeltally">`)
+	if !ok {
+		t.Fatal("heading has no modeltally element")
+	}
+	tally, _, _ = strings.Cut(tally, "</div>")
+	at := 0
+	for _, want := range []string{"1 Fable 5.2", "1 Haiku 5.5", "1 unknown"} {
+		i := strings.Index(tally[at:], want)
+		if i < 0 {
+			t.Fatalf("tally lacks %q after offset %d: %s", want, at, tally)
+		}
+		at += i + len(want)
+	}
+	if !strings.Contains(tally, `class="tier-top">1 Fable 5.2<`) {
+		t.Errorf("the tally's Fable entry is not tinted by tier: %s", tally)
+	}
+	if strings.Contains(tally, `class="tier-">`) {
+		t.Errorf("the unknown entry carries an empty tier class: %s", tally)
+	}
+}
+
+// With nothing to tally the heading carries no tally element at all.
+func TestDashboard_NoModelTallyWhenEmpty(t *testing.T) {
+	html := renderDashboard(t, dashboardData{})
+	if strings.Contains(html, `modeltally">`) {
+		t.Error("an empty tally still rendered a modeltally element")
+	}
+}
+
+// The session column is sized to its longest name, so it has to leave room for
+// the chip after it or the chip is the part that gets clipped.
+func TestSessionCh_LeavesRoomForModelChip(t *testing.T) {
+	plain := sessionCh([]Agent{{TmuxSession: "abcdef"}}, nil)
+	chipped := sessionCh([]Agent{{TmuxSession: "abcdef", ModelLabel: "Fable 5.2"}}, nil)
+	if want := plain + len("Fable 5.2") + modelChipPadCh; chipped != want {
+		t.Errorf("sessionCh with a chip = %d, want %d (name %d + label + %d)", chipped, want, plain, modelChipPadCh)
+	}
+	if got := sessionCh(nil, []ledgerRow{{Agent: Agent{TmuxSession: "abcdef", ModelLabel: "Fable 5.2"}}}); got != plain {
+		t.Errorf("ledger rows show no chip, so sessionCh = %d, want %d", got, plain)
 	}
 }

@@ -116,7 +116,13 @@ func ciMarkSlots(agents []Agent) int {
 func sessionCh(agents []Agent, ledger []ledgerRow) int {
 	longest := 0
 	for _, a := range agents {
-		longest = max(longest, utf8.RuneCountInString(a.TmuxSession))
+		w := utf8.RuneCountInString(a.TmuxSession)
+		if a.ModelLabel != "" {
+			// The model chip follows the name in the same cell (ledger rows
+			// show none), so a clipped column would hide the chip first.
+			w += utf8.RuneCountInString(a.ModelLabel) + modelChipPadCh
+		}
+		longest = max(longest, w)
 	}
 	for _, r := range ledger {
 		longest = max(longest, utf8.RuneCountInString(r.TmuxSession))
