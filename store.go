@@ -640,6 +640,9 @@ type Agent struct {
 	TmuxPane         string // tmux pane id ("%N") of the latest event's Claude pane; targets the live pane peek, "" if unknown
 	HasPane          bool   // true when the session recorded a tmux pane id (TmuxPane != ""); gates the session-action buttons under --enable-merge, decoupled from --pane-peek (LiveTmux is only set when peek is on)
 	Launcher         string // "nono" or "claude" from the latest event that recorded one; "" if unknown (legacy rows), which renders no marker
+	Model            string // raw model id of the main agent ("claude-fable-5-2[1m]"), from its SessionStart or a later PostModelSwitch; "" when neither reported one in the window
+	ModelLabel       string // modelLabel(Model)'s short label ("Fable 5.2"), the roster chip's text
+	ModelTier        string // modelLabel(Model)'s tier (modelTier* constants), the chip's tint; "" when Model is ""
 	LiveTmux         bool   // true when TmuxPane is currently a live tmux pane (set by the server layer when --pane-peek is on); drives the peek control
 	MemKB            int64  // KiB used by the live pane's process tree (paneCache.mem), set by the server layer whatever --pane-peek; 0 when unknown
 	Repo             string // GitHub "owner/repo" of Cwd's origin remote, resolved only for LiveTmux rows so the peek can link the footer's "PR #N"; "" if not a github.com remote
@@ -833,7 +836,9 @@ func startGap(last, next string) time.Duration {
 // (serve also hides a row whose tmux pane has died; see dropDeadPanes). A
 // session id with no main-agent event (an orphan SubagentStop) gets no row. A
 // positive staleShell escalates a row held only by a likely hung background
-// shell (see statusShellStuck); 0 disables that. now is injected so the result is
+// shell (see statusShellStuck); 0 disables that. Each row carries the main
+// agent's model when a SessionStart or PostModelSwitch reported one; a
+// PostModelSwitch does nothing else, so it never counts as activity. now is injected so the result is
 // deterministic under test.
 func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time) ([]Agent, error) {
 	since := now.Add(-waitingCap).UTC().Format(time.RFC3339)
@@ -846,7 +851,9 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 		        COALESCE(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.background_task_id') END,''),
 		        COALESCE(CASE WHEN json_valid(payload_json) THEN COALESCE(json_extract(payload_json,'$.task_notification_id'),
 		                 json_extract(payload_json,'$.tool_input.task_id'), json_extract(payload_json,'$.tool_input.shell_id')) END,''),
-		        COALESCE(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.task_notification_parked') END,0)
+		        COALESCE(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.task_notification_parked') END,0),
+		        COALESCE(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.model') END,''),
+		        COALESCE(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.to_model') END,'')
 		 FROM events WHERE ts >= ? AND session_id IS NOT NULL AND session_id <> ''
 		 ORDER BY id ASC`, since)
 	if err != nil {
@@ -895,7 +902,8 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 		parked map[string]time.Time
 	}
 	byID := map[string]*state{}
-	nextSeq := 0 // rows are id-ascending, so first sighting order == arrival order
+	models := map[string]string{} // session -> its main agent's latest reported model id
+	nextSeq := 0                  // rows are id-ascending, so first sighting order == arrival order
 	// paneStarts holds, per (tmux pane, tmux session label), the
 	// SessionStarts seen there whose sessions have not since ended, oldest
 	// first, at most one per session; the last is the pane's holder (see the
@@ -923,10 +931,27 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 		}
 	}
 	for seq := 0; rows.Next(); seq++ {
-		var ts, app, branch, cwd, tmuxSess, tmuxPane, launcher, sess, etype, tool, summary, slashCmd, notifType, agentID, source, shellStart, shellEnd string
+		var ts, app, branch, cwd, tmuxSess, tmuxPane, launcher, sess, etype, tool, summary, slashCmd, notifType, agentID, source, shellStart, shellEnd, model, toModel string
 		var rebasing, parkedNotif bool
-		if err := rows.Scan(&ts, &app, &branch, &rebasing, &cwd, &tmuxSess, &tmuxPane, &launcher, &sess, &etype, &tool, &summary, &slashCmd, &notifType, &agentID, &source, &shellStart, &shellEnd, &parkedNotif); err != nil {
+		if err := rows.Scan(&ts, &app, &branch, &rebasing, &cwd, &tmuxSess, &tmuxPane, &launcher, &sess, &etype, &tool, &summary, &slashCmd, &notifType, &agentID, &source, &shellStart, &shellEnd, &parkedNotif, &model, &toModel); err != nil {
 			return nil, err
+		}
+		// The main agent's model: what its SessionStart reported, then each
+		// switch. A start that carries none (Claude Code omits it after /clear,
+		// a compaction or a recovery) keeps the earlier value.
+		if agentID == "" {
+			switch {
+			case etype == "SessionStart" && model != "":
+				models[sess] = model
+			case etype == "PostModelSwitch" && toModel != "":
+				models[sess] = toModel
+			}
+		}
+		// A model switch is not activity: running /model while an agent waits
+		// must leave its status and idle time alone, and a switch alone must
+		// not put a session on the roster, so it stops here.
+		if etype == "PostModelSwitch" {
+			continue
 		}
 		s := byID[sess]
 		if s == nil {
@@ -1276,6 +1301,8 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 				a.LastCommandSince = t.Unix()
 			}
 		}
+		a.Model = models[a.SessionID]
+		a.ModelLabel, a.ModelTier = modelLabel(a.Model)
 		out = append(out, a)
 	}
 	// Order the roster by (SourceApp, Branch) group, not by raw idle time, so the
