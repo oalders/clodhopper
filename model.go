@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -44,6 +46,47 @@ func modelLabel(id string) (label, tier string) {
 		}
 	}
 	return modelName(id), tier
+}
+
+// modelCount is one entry of the roster heading's per-model tally.
+type modelCount struct {
+	Label string // modelLabel's label, or "unknown" for sessions that reported no model
+	Tier  string // modelTier* constant; "" for unknown
+	Count int
+}
+
+// modelTally counts ids (one per counted roster row, see countedSessions) per
+// model label, so the heading can say how many agents run each model. models
+// maps a session id to its raw model id. Entries come most expensive tier
+// first, then by count, then by label. Sessions with no known model are
+// counted last as "unknown" rather than left out, so the counts always add up
+// to len(ids) and a gap in what Claude Code reports cannot hide an agent.
+func modelTally(ids []string, models map[string]string) []modelCount {
+	byLabel := map[string]*modelCount{}
+	unknown := 0
+	for _, id := range ids {
+		label, tier := modelLabel(models[id])
+		if label == "" {
+			unknown++
+			continue
+		}
+		if byLabel[label] == nil {
+			byLabel[label] = &modelCount{Label: label, Tier: tier}
+		}
+		byLabel[label].Count++
+	}
+	var out []modelCount
+	for _, c := range byLabel {
+		out = append(out, *c)
+	}
+	rank := map[string]int{modelTierTop: 0, modelTierHigh: 1, modelTierStd: 2}
+	slices.SortFunc(out, func(a, b modelCount) int {
+		return cmp.Or(cmp.Compare(rank[a.Tier], rank[b.Tier]), cmp.Compare(b.Count, a.Count), cmp.Compare(a.Label, b.Label))
+	})
+	if unknown > 0 {
+		out = append(out, modelCount{Label: "unknown", Count: unknown})
+	}
+	return out
 }
 
 // modelName is modelLabel's label half.
