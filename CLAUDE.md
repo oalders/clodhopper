@@ -74,7 +74,8 @@ Subcommands, dispatched in `main.go`:
   `end`/`block`/`unblock`/`dismiss`, because behind a proxy every peer looks
   like loopback and no peer can be attributed at all. All three checks (proxy
   refusal, Host allowlist, peer network) live in ONE helper, `execPeerAllowed`,
-  shared by handleAction and handlePane so they cannot drift. **Never run
+  shared by handleAction, handlePane and the overview handlers so they cannot
+  drift. **Never run
   `serve --enable-merge` behind a reverse proxy, `tailscale serve`, or a port
   forward**: the peer gate assumes a direct socket, and `ssh -L` or a
   header-stripping proxy defeats it silently. `/api/pane` (`--pane-peek`) runs

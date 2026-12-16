@@ -222,7 +222,9 @@ Deployment:
 
 The overview is read-only: the aggregator only ever sends `GET /api/roster` to a
 peer and proxies no action, so act from the machine's own dashboard. It does not
-merge the activity tallies, events table or merge queue.
+merge the activity tallies or events table, and it has no separate merge-queue
+section: a row whose PR is in a machine's merge queue appears inline among that
+machine's rows, carrying its queue-position pill.
 
 A peer that does not answer is named above the roster, with when it last
 answered, and contributes no rows that round:
@@ -655,7 +657,9 @@ badges and time cells are never clipped and the page never scrolls sideways at
 1440, 641 and 390px wide, plus the theme toggle, filter strip, type-to-filter box
 and refresh CI button.
 `overview.spec.ts` runs against a third server on `127.0.0.1:9326`: an
-aggregator with `--peers` pointed at a second seeded `serve` on `127.0.0.1:9327`.
+aggregator with `--peers` pointed at `127.0.0.1:9327`, where `peer-proxy.cjs`
+relabels a second seeded `serve` (itself on `127.0.0.1:9328`) under another
+hostname, so the merged board shows two distinct machines from one working tree.
 `restart.spec.ts`, `swap.spec.ts`, `merge.spec.ts`, `session.spec.ts`,
 `block.spec.ts`, `ledger.spec.ts` and `filter-panels.spec.ts` run against a
 second server on `127.0.0.1:9325` started with `--enable-merge --pane-peek`,
