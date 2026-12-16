@@ -1158,7 +1158,7 @@ func serveMuxFor(t *testing.T) http.Handler {
 	t.Setenv("CLODHOPPER_ALLOWED_HOSTS", "board.tailnet.ts.net")
 	t.Setenv("HOME", t.TempDir()) // else a render reads the developer's real ~/.claude/sessions
 	peek, act := newServeConfigs("100.64.0.2", false, paneLinesDefault, false)
-	return newServeMux(db, newCICache(nil), peek, act)
+	return newServeMux(db, newCICache(nil), peek, act, nil)
 }
 
 func serveGet(h http.Handler, target, host string) *httptest.ResponseRecorder {

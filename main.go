@@ -5,6 +5,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -111,6 +112,8 @@ COMMANDS
     --enable-merge        turn on the roster's PR- and session-action buttons; these write to
                           your repos and are accepted only from loopback and Tailscale peers,
                           whatever --host says. Never run behind a proxy or port forward
+    --peers LIST          comma-separated host:port of other hoppers to merge into /overview
+                          (or CLODHOPPER_PEERS); empty disables the overview
 
   prune     delete events older than the retention window
     --days N              retention window in days (default 14, or CLODHOPPER_RETAIN_DAYS)
@@ -153,6 +156,7 @@ ENV
   CLODHOPPER_WAITING_RETAIN_HOURS  hours a waiting agent stays on the roster (default 720 = 30 days; evict via 'clodhopper end')
   CLODHOPPER_STALE_SHELL           how long a background shell runs, main agent quiet, before its row reads "shell stuck?" (default 2h; 0 = off)
   CLODHOPPER_ALLOWED_HOSTS         comma-separated extra Host header values accepted by --enable-merge's endpoint (e.g. a Tailscale magicDNS name)
+  CLODHOPPER_PEERS                 comma-separated host:port of other hoppers to merge into /overview (overridden by --peers)
   CLODHOPPER_DEBUG                 write ingest errors to stderr (otherwise silent)
 `)
 }
@@ -216,6 +220,39 @@ func allowedHosts() []string {
 		}
 	}
 	return out
+}
+
+// defaultPeers reads CLODHOPPER_PEERS (comma-separated host:port) — other
+// hoppers whose rosters serve --peers merges into /overview. The --peers flag
+// overrides it. Entries are validated (validatePeers) before the server starts.
+func defaultPeers() []string {
+	return splitPeers(os.Getenv("CLODHOPPER_PEERS"))
+}
+
+// splitPeers splits a comma-separated peer list, trimming blanks.
+func splitPeers(v string) []string {
+	var out []string
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// validatePeers rejects any entry that is not host:port, since the overview
+// builds each peer's URL and Host header from it; a bad one is a startup error.
+func validatePeers(peers []string) error {
+	for _, p := range peers {
+		host, port, err := net.SplitHostPort(p)
+		if err != nil || host == "" || port == "" {
+			return fmt.Errorf("invalid --peers entry %q: want host:port", p)
+		}
+		if _, err := strconv.Atoi(port); err != nil {
+			return fmt.Errorf("invalid --peers entry %q: port must be numeric", p)
+		}
+	}
+	return nil
 }
 
 // defaultPort reads CLODHOPPER_PORT or returns the fallback.

@@ -694,6 +694,9 @@ type Agent struct {
 	GroupKey         string      // hex of the internal group key (per (SourceApp, Branch); per-session for branchless rows). Stable across polls and HTML-attribute-safe, so the dashboard's "pin order" toggle can hold each group's rows together while freezing group order. Not displayed
 	NestKey          string      // the blocker chain root's group key once nestBlocked puts this row under its blocker, so the divider and pin order keep it attached; "" otherwise. Not displayed
 	NestDepth        int         // hops below the chain root nestBlocked placed this row at (0 = not nested, capped at maxNestDepth); drives the indent
+	Machine          string      // overview only: the machine's key (a peer entry, or the local hostname); "" on a single-machine board. Not persisted
+	MachineLabel     string      // overview only: the machine's display label (a peer's reported host, else its entry); "" on a single-machine board
+	MachineLink      string      // overview only: link to that machine's own dashboard ("http://<entry>/", or "/" for the local machine); "" on a single-machine board
 	firstSeq         int         // arrival order (0-based) within the roster window; drives stable color assignment, not displayed
 }
 
@@ -1305,17 +1308,25 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 		a.ModelLabel, a.ModelTier = modelLabel(a.Model)
 		out = append(out, a)
 	}
-	// Order the roster by (SourceApp, Branch) group, not by raw idle time, so the
-	// two sessions sharing a worktree's branch sit next to each other and a branch
-	// can be taken in at a glance instead of being scattered down the table. We
-	// still want freshest-on-top, just at the group level: a group floats by its
-	// most recently active member, so the branch you just touched stays at the top
-	// exactly as plain idle sort did — only its same-branch sibling rides along
-	// instead of getting stranded elsewhere.
-	//
-	// Branchless sessions (Branch == "") get a per-session-unique key so they are
-	// NOT clumped into one pseudo-group; each behaves as its own group ordered by
-	// its own idle, preserving the old per-session placement for them.
+	sortRoster(out)
+	markGroups(out)
+	return out, nil
+}
+
+// sortRoster orders rows by (SourceApp, Branch) group, not by raw idle time, so
+// the two sessions sharing a worktree's branch sit next to each other and a
+// branch can be taken in at a glance instead of being scattered down the table.
+// We still want freshest-on-top, just at the group level: a group floats by its
+// most recently active member, so the branch you just touched stays at the top
+// exactly as plain idle sort did — only its same-branch sibling rides along
+// instead of getting stranded elsewhere. The overview's cross-machine merge
+// shares it so one project on several machines forms one cluster.
+//
+// Branchless sessions (Branch == "") get a per-session-unique key so they are
+// NOT clumped into one pseudo-group; each behaves as its own group ordered by
+// its own idle, preserving the old per-session placement for them. Callers run
+// markGroups on the result.
+func sortRoster(out []Agent) {
 	// groupMin holds each group's freshest member (its smallest IdleSecs), the
 	// value the group sorts by.
 	groupMin := map[string]int{}
@@ -1343,8 +1354,6 @@ func agentRoster(db *sql.DB, waitingCap, staleShell time.Duration, now time.Time
 		// 4. Final deterministic tiebreak.
 		return out[i].SessionID < out[j].SessionID
 	})
-	markGroups(out)
-	return out, nil
 }
 
 // groupKey is the roster row's grouping key. Two disjoint key-spaces with a
