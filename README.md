@@ -650,19 +650,20 @@ cd e2e && npm ci && npx playwright test   # rendered-page layout + behavior test
 The Playwright suite in `e2e/` builds `clodhopper` from the working tree, seeds a
 throwaway database with worst-case fixtures (`e2e_seed_test.go`, build tag
 `e2eseed`, so plain `go test ./...` skips it), and serves it on
-`127.0.0.1:9324` with no write path and no host `CLODHOPPER_*` config. Both
-servers put a stub `tmux` on `PATH` that only lists the seeded panes and fails
-everything else, so no real tmux is ever reached. The suite checks that status
+`127.0.0.1:9324` with no write path and no host `CLODHOPPER_*` config. Every
+server the config starts goes through `e2e/serve.sh`, which puts stub `tmux`,
+`ps`, `gh` and `git` on `PATH` (the `tmux` only lists the seeded panes and fails
+everything else), so no real tmux is ever reached. The suite checks that status
 badges and time cells are never clipped and the page never scrolls sideways at
 1440, 641 and 390px wide, plus the theme toggle, filter strip, type-to-filter box
 and refresh CI button.
-`overview.spec.ts` runs against a third server on `127.0.0.1:9326`: an
+`overview.spec.ts` runs against its own server on `127.0.0.1:9326`: an
 aggregator with `--peers` pointed at `127.0.0.1:9327`, where `peer-proxy.cjs`
-relabels a second seeded `serve` (itself on `127.0.0.1:9328`) under another
+relabels another seeded `serve` (itself on `127.0.0.1:9328`) under another
 hostname, so the merged board shows two distinct machines from one working tree.
 `restart.spec.ts`, `swap.spec.ts`, `merge.spec.ts`, `session.spec.ts`,
 `block.spec.ts`, `ledger.spec.ts` and `filter-panels.spec.ts` run against a
-second server on `127.0.0.1:9325` started with `--enable-merge --pane-peek`,
+separate server on `127.0.0.1:9325` started with `--enable-merge --pane-peek`,
 covering the restart (all) arm/confirm, Escape and report table,
 what a poll's repaint carries over (open peeks and their scroll, open actions
 panels, focus, and the hold-off while an action is busy), a squash's result

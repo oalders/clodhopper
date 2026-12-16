@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect } from './fixtures';
+import { test, expect, fontsReady } from './fixtures';
 
 declare global {
   interface Window {
@@ -123,7 +123,18 @@ test('the model pill shows its whole label on a desktop table', async ({ page })
   await page.goto('/overview');
   const pills = page.locator('table.roster td[data-label="model"] .modelchip');
   await expect(pills.first()).toBeVisible();
-  const clipped = await pills.evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth || e.parentElement!.scrollWidth > e.parentElement!.clientWidth).map((e) => e.textContent));
+  await fontsReady(page);
+  // .modelchip is inline (its own scrollWidth/clientWidth are always 0), so compare it to its cell's content box.
+  const clipped = await pills.evaluateAll((els) =>
+    els
+      .filter((e) => {
+        const td = e.parentElement!;
+        const cs = getComputedStyle(td);
+        const edge = td.getBoundingClientRect().right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth);
+        return td.scrollWidth > td.clientWidth || e.getBoundingClientRect().right > edge + 0.5;
+      })
+      .map((e) => e.textContent),
+  );
   expect(clipped).toEqual([]);
 });
 
@@ -131,6 +142,7 @@ test('the doing column keeps real width on a medium window and the wrapper scrol
   await page.setViewportSize({ width: 800, height: 900 });
   await page.goto('/overview');
   await expect(chips(page).first()).toBeVisible();
+  await fontsReady(page);
   const doing = await page.locator('table.roster td.summary').first().evaluate((e) => e.getBoundingClientRect().width);
   expect(doing).toBeGreaterThan(150);
   const wrap = page.locator('.ck-tablewrap');
@@ -142,6 +154,7 @@ test('the phone card does not overflow sideways and keeps a 44px board link', as
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto('/overview');
   await expect(chips(page).first()).toBeVisible();
+  await fontsReady(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   const rows = await page.locator('table.roster tbody tr').evaluateAll((trs) =>
     trs.map((tr) => {
@@ -208,12 +221,22 @@ test('the source_app and branch selects fill from the poll and narrow the roster
 
   const pick = (await source.locator('option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value).filter((v) => v)))[0];
   await source.selectOption(pick);
-  await expect(page).toHaveURL(new RegExp(`source_app=${pick}`));
+  expect(new URL(page.url()).searchParams.get('source_app')).toBe(pick);
   await expect(chips(page).first()).toBeVisible();
   const narrowed = await page
     .locator('table.roster tbody tr')
     .evaluateAll((trs, want) => trs.every((tr) => tr.querySelector('td[data-label="app"]')?.textContent?.trim() === want), pick);
   expect(narrowed).toBe(true);
+
+  // The branch select narrows too. The branch cell holds the name plus a worktree
+  // / session / claude-name suffix, so match by containment.
+  const want = (await branch.locator('option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value).filter((v) => v)))[0];
+  await branch.selectOption(want);
+  await expect.poll(() => new URL(page.url()).searchParams.get('branch')).toBe(want);
+  await expect(chips(page).first()).toBeVisible();
+  const cells = await page.locator('table.roster tbody tr td[data-label="branch"]').allTextContents();
+  expect(cells.length).toBeGreaterThan(0);
+  expect(cells.filter((t) => !t.includes(want))).toEqual([]);
 });
 
 // (d) The auto-refresh select drives the poll cadence, and "0" stops the interval.
@@ -222,10 +245,15 @@ test('the auto-refresh select changes the cadence and 0 stops polling', async ({
   await page.clock.install();
   await page.goto('/overview?refresh=5');
   await expect(chips(page).first()).toBeVisible();
+  await expect(page.locator('.ck-meta')).toContainText('checks every 5s');
+  const before = await page.evaluate(() => window.__polls);
+  await page.clock.runFor(5_000);
+  await expect.poll(() => page.evaluate(() => window.__polls)).toBeGreaterThan(before);
 
   await page.locator('#refresh').selectOption('0');
   await expect(page).toHaveURL(/refresh=0/);
   await expect(chips(page).first()).toBeVisible();
+  await expect(page.locator('.ck-meta')).toContainText('auto-refresh off');
   // One unconditional poll fires on load even with auto-refresh off; after that the
   // interval is never armed, so advancing the clock adds no further polls.
   await expect.poll(() => page.evaluate(() => window.__polls)).toBeGreaterThanOrEqual(1);
