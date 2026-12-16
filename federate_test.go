@@ -483,3 +483,43 @@ func TestOverviewBlockedRowHasLabelNotJumpButton(t *testing.T) {
 		t.Errorf("want the blocked-on label and no blockjump button:\n%s", html)
 	}
 }
+
+var scriptSpanRE = regexp.MustCompile(`(?s)<script\b.*?</script>`)
+
+// TestOverviewPageScriptsStayInsideScriptElements guards the type-to-filter code:
+// it must be emitted inside a <script> element, never as visible body text. The
+// substring tests above cannot tell the two apart.
+func TestOverviewPageScriptsStayInsideScriptElements(t *testing.T) {
+	ag := testAggregator(nil, []Agent{{SessionID: "L1", SourceApp: "clod", Branch: "b", Status: statusWorking}})
+	r := httptest.NewRequest(http.MethodGet, "/overview", nil)
+	r.RemoteAddr, r.Host = "127.0.0.1:9", "127.0.0.1"
+	rec := httptest.NewRecorder()
+	handleOverview(rec, r, ag)
+	html := rec.Body.String()
+
+	const marker = "function repairGroupStarts"
+	if !strings.Contains(html, marker) {
+		t.Fatalf("overview page lacks the type-to-filter code (%q) entirely", marker)
+	}
+	if rest := scriptSpanRE.ReplaceAllString(html, ""); strings.Contains(rest, marker) {
+		t.Errorf("type-to-filter script rendered outside a <script> element (visible body text)")
+	}
+}
+
+// TestOverviewRowShowsAppFirst proves each row carries its source_app in an app
+// cell placed before the branch cell, as on /, with a matching header.
+func TestOverviewRowShowsAppFirst(t *testing.T) {
+	local := []Agent{{SessionID: "L1", SourceApp: "my-app-name", Branch: "fix-279", Status: statusWorking}}
+	html := renderOverviewRoster(testAggregator(nil, local).overview("", "", "", 60, time.Now()))
+
+	app := strings.Index(html, `<td data-label="app">my-app-name</td>`)
+	if app < 0 {
+		t.Fatalf("no app cell with the app name:\n%s", html)
+	}
+	if br := strings.Index(html, `class="branch`); br < 0 || br < app {
+		t.Errorf("app cell should precede the branch cell (app=%d branch=%d)", app, br)
+	}
+	if !strings.Contains(html, "<thead>\n        <tr><th>app</th><th>branch</th>") {
+		t.Errorf("header should list app before branch:\n%s", html)
+	}
+}

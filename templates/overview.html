@@ -24,6 +24,14 @@
       background: color-mix(in srgb, var(--pending) 12%, transparent);
     }
     .ck-empty { color: var(--text-2); font-size: var(--fs-sm); margin: 0; }
+    /* The shared phone card grid places status/idle/ci/branch/doing on rows 1-3 and
+       app on row 4 (cols 1-2); these three cells exist only here and would
+       otherwise auto-place into whatever gap is left. */
+    @media (max-width: 640px) {
+      table.roster td[data-label="machine"] { grid-area: 4 / 3; }
+      table.roster td[data-label="model"]   { grid-area: 4 / 4; justify-self: end; }
+      table.roster td.link { grid-area: 5 / 1 / auto / 5; justify-self: end; }
+    }
   </style>
 </head>
 <body data-refresh="{{ .RefreshSecs }}" data-signature="{{ .Signature }}">
@@ -179,7 +187,9 @@
     });
   })();
   </script>
+  <script>
   {{ template "typefilter" }}
+  </script>
 </body>
 </html>
 
@@ -208,14 +218,15 @@
     <div class="ck-tablewrap">
     <table class="roster ci-m{{ ciMarkSlots .Rows }}">
       <colgroup>
-        <col style="width: 28ch"><col style="width: 30ch"><col style="width: 14ch"><col style="width: 11ch"><col><col style="width: var(--ci-w)"><col style="width: 8ch"><col style="width: 5ch">
+        <col style="width: 14ch"><col style="width: 28ch"><col style="width: 30ch"><col style="width: 14ch"><col style="width: 11ch"><col><col style="width: var(--ci-w)"><col style="width: 8ch"><col style="width: 5ch">
       </colgroup>
       <thead>
-        <tr><th>branch</th><th>status</th><th>machine</th><th>model</th><th>doing</th><th class="ci">CI</th><th>idle</th><th class="link"><span class="ck-sr">board link</span></th></tr>
+        <tr><th>app</th><th>branch</th><th>status</th><th>machine</th><th>model</th><th>doing</th><th class="ci">CI</th><th>idle</th><th class="link"><span class="ck-sr">board link</span></th></tr>
       </thead>
       <tbody>
         {{ range .Rows }}
         <tr data-group="{{ .GroupKey }}"{{ if .SessionID }} id="row-{{ .SessionID }}"{{ end }}{{ with rowClass . }} class="{{ . }}"{{ end }}>
+          <td data-label="app">{{ .SourceApp }}</td>
           {{ template "branchcellroster" . }}
           {{ template "statuscell" (blockChip . false) }}
           <td data-label="machine"><span class="machinechip" title="{{ .MachineLabel }}">{{ .MachineLabel }}</span></td>
