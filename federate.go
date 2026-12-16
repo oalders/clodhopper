@@ -353,6 +353,18 @@ func (ag *aggregator) selfReported(entry string) bool {
 	return ag.selfSeen[entry]
 }
 
+// effectiveMachine resolves a ?machine= value naming this machine (our hostname,
+// or a peer entry currently hidden as a self-report) to the local hostname, so the
+// filter does not fall through to an empty board while the dropdown shows "all".
+// Other values pass through. Both overview() and shell() route the filter through
+// it, so the shell and the first poll agree.
+func (ag *aggregator) effectiveMachine(machine string) string {
+	if machine != "" && !strings.EqualFold(machine, ag.self) && ag.selfReported(machine) {
+		return ag.self
+	}
+	return machine
+}
+
 // machines lists the machines for the dropdown: the local machine first, then
 // each configured peer entry labelled with its last reported host. A peer that
 // has reported our own hostname (selfSeen), or whose entry is literally the
@@ -433,12 +445,7 @@ func (ag *aggregator) overview(ctx context.Context, machine, source, branch stri
 	sortRoster(rows)
 	markGroups(rows)
 
-	// A ?machine= filter naming this machine — our hostname, or a peer entry
-	// currently hidden as a self-report — is the local machine; remap it so it does
-	// not fall through to an empty board while the dropdown shows "all".
-	if machine != "" && !strings.EqualFold(machine, ag.self) && ag.selfReported(machine) {
-		machine = ag.self
-	}
+	machine = ag.effectiveMachine(machine)
 
 	sources := overviewSources(rows, source)
 	branches := rosterBranches(rows, branch)
@@ -464,6 +471,7 @@ func (ag *aggregator) overview(ctx context.Context, machine, source, branch stri
 // empty state, which belongs only to a real answer. MachineCount is the
 // configured machines as a pre-poll estimate; the first poll replaces it.
 func (ag *aggregator) shell(machine, source, branch string, refresh int) overviewData {
+	machine = ag.effectiveMachine(machine)
 	machines := ag.machines()
 	return overviewData{
 		Loading:  true,
@@ -611,6 +619,7 @@ func handleOverviewState(w http.ResponseWriter, r *http.Request, ag *aggregator)
 		"html":      html,
 		"sources":   data.Sources,
 		"branches":  data.Branches,
-		"machines":  data.Machines, // so the poller can refill the machine select (a self entry only becomes known on the first poll)
+		"machines":  data.Machines,      // so the poller can refill the machine select (a self entry only becomes known on the first poll)
+		"machine":   data.FilterMachine, // the effective filter (self-remapped), so the select agrees with the rows
 	})
 }

@@ -173,10 +173,10 @@
     // reported host), unlike source_app/branch, so it refills from objects. The
     // self entry is only learned on the first poll, so this is what drops it from
     // the dropdown without a reload. Same focus/selection guard as fillSelect.
-    function fillMachineSelect(machines) {
+    function fillMachineSelect(machines, selected) {
       var sel = document.getElementById('machine');
       if (!sel || sel === document.activeElement) return;
-      var prev = sel.value;
+      var want = (selected != null) ? selected : sel.value;
       while (sel.options.length > 1) sel.remove(1); // keep the leading "all"
       for (var i = 0; i < (machines || []).length; i++) {
         var o = document.createElement('option');
@@ -184,7 +184,8 @@
         o.textContent = machines[i].label;
         sel.appendChild(o);
       }
-      sel.value = prev;
+      sel.value = want;
+      if (sel.selectedIndex < 0) sel.selectedIndex = 0; // value gone (e.g. a self entry just dropped) → fall back to "all"
     }
 
     function applyFilter() {
@@ -211,7 +212,7 @@
       // If the first poll never succeeded the shell still shows "loading…"; a
       // failed poll reroutes that line so it does not promise a load forever.
       var empty = content.querySelector('.ck-empty[data-loading]');
-      if (empty && failed) empty.textContent = 'no machine has answered yet';
+      if (empty && failed) empty.textContent = 'overview could not be loaded yet';
     }
 
     function poll() {
@@ -221,7 +222,7 @@
         .then(function (r) { if (!r.ok) throw new Error('poll status ' + r.status); return r.json(); })
         .then(function (d) {
           markPollFailed(false); // a good answer clears any prior failure marker
-          fillMachineSelect(d.machines);
+          fillMachineSelect(d.machines, d.machine);
           fillSelect('source_app', d.sources);
           fillSelect('branch', d.branches);
           if (d.signature !== sig) {

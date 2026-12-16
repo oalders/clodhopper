@@ -652,69 +652,121 @@ func bumpField(fv reflect.Value) bool {
 	return true
 }
 
-// TestOverviewSignatureCoversRenderedFields derives from behaviour instead of a
-// hand copy of the signature's field list: it mutates each exported Agent field in
-// turn, drives it through the REAL overview path (the wire round-trip, sort,
-// grouping and signature that overview() runs), renders the result, and requires
-// that whenever the rendered HTML changes the signature changes too. So a newly
-// rendered field left out of the signature fails here even though nobody updated
-// this test. Fields the wire drops (Cwd, BlockedOnSession, NestDepth, BlockedAlso,
-// …) never reach the rendered row, so mutating them changes nothing and needs no
-// coverage — that is the point of the round-trip. The only exceptions are the
-// time anchors rebased every poll (idle/subagent ages), which DO change the HTML
-// but must NOT repaint; they are asserted to leave the signature unchanged.
+// TestOverviewSignatureCoversRenderedFields derives from behaviour: it mutates
+// each exported Agent field in turn, drives it through the REAL overview path (the
+// wire round-trip, sort, grouping and signature overview() runs), renders, and
+// requires that whenever the HTML changes the signature changes too. Wire-dropped
+// fields (Cwd, BlockedOnSession, NestDepth, …) never reach the row, so mutating
+// them is a no-op. The sweep runs over a table of base rows so conditional markup
+// (a branch guess, the CI fail/queue/ejected pills) renders under some base, then
+// requires every wire-carried field to have changed the HTML under some base — a
+// rendered-but-unguarded field is caught even without a new case — save a short
+// allowlist. The only exceptions are the per-poll time anchors (idle/subagent
+// ages), which DO change the HTML but must NOT repaint; they are asserted unchanged.
 func TestOverviewSignatureCoversRenderedFields(t *testing.T) {
 	now := time.Now()
-	base := Agent{
-		SessionID: "s1", SourceApp: "app", Branch: "br", Worktree: "wt", Rebasing: true,
-		BranchGuess: "bg", TmuxSession: "ts", ClaudeName: "cn",
-		Status: statusSubagents, StatusRank: 3, WaitingOn: "2 agents", WaitingOnDetail: "1 agent, 1 shell",
-		SubagentSince: now.Unix() - 90, Doing: "editing", DoingActive: true, Model: "claude-opus-4-8",
-		CI: "green", CIFails: 1, CIPasses: 2, CIConflict: true, CIDraft: true,
-		CIQueueStuck: true, CIQueueReason: "rolled off", BlockedOn: "bo", IdleSecs: 30,
+	// Each base activates a different conditional branch (no branch → branch guess,
+	// CI "failing" → CIFails, non-empty CIQueue → the queue pill and its pos/stuck,
+	// CI "ejected" → CIQueueReason).
+	bases := []Agent{
+		{
+			SessionID: "s1", SourceApp: "app", Branch: "br", Worktree: "wt", Rebasing: true,
+			TmuxSession: "ts", ClaudeName: "cn",
+			Status: statusSubagents, StatusRank: 3, WaitingOn: "2 agents", WaitingOnDetail: "1 agent, 1 shell",
+			SubagentSince: now.Unix() - 90, Doing: "editing", DoingActive: true, Model: "claude-opus-4-8",
+			CI: "green", CIPasses: 2, CIConflict: true, CIDraft: true, BlockedOn: "bo", IdleSecs: 30,
+		},
+		{SessionID: "s2", SourceApp: "app", BranchGuess: "bg", Status: statusWorking},
+		{SessionID: "s3", SourceApp: "app", Branch: "br", Status: statusWorking, CI: "failing", CIFails: 1},
+		{SessionID: "s4", SourceApp: "app", Branch: "br", Status: statusWorking, CI: "pending", CIQueue: "queued", CIQueuePos: 2, CIQueueStuck: true},
+		{SessionID: "s5", SourceApp: "app", Branch: "br", Status: statusWorking, CI: "ejected", CIQueueReason: "rolled off"},
 	}
 
-	// render drives an agent through the production overview path and returns the
-	// swapped HTML and the signature overview() computed for it.
-	render := func(a Agent) (string, string) {
+	// run drives rows through the production overview path and returns the swapped
+	// HTML and the signature overview() computed for them.
+	run := func(rows ...Agent) (string, string) {
 		t.Helper()
-		d := testAggregator(nil, []Agent{a}).overview(context.Background(), "", "", "", 60, now)
+		d := testAggregator(nil, rows).overview(context.Background(), "", "", "", 60, now)
 		return mustRenderOverview(t, d), d.Signature
 	}
-	baseHTML, baseSig := render(base)
-	if _, sig := render(base); sig != baseSig {
-		t.Fatal("signature is not deterministic for identical input")
-	}
 
-	// The per-poll time anchors: mutating these DOES change the rendered idle /
-	// subagent text, but the signature must ignore them so a steady board does not
-	// repaint every second. (IdleSecs and SubagentSince are the wire knobs; the
-	// humanised Idle/IdleSince/SubagentAge are regenerated from them downstream.)
+	// The per-poll time anchors: bumping these changes the rendered idle/subagent
+	// text but must NOT repaint, or a steady board would swap every second.
 	timeDerived := map[string]bool{
 		"IdleSecs": true, "IdleSince": true, "Idle": true,
 		"SubagentSince": true, "SubagentAge": true,
 	}
 
-	typ := reflect.TypeOf(base)
-	for i := 0; i < typ.NumField(); i++ {
-		f := typ.Field(i)
+	typ := reflect.TypeOf(Agent{})
+	changed := map[string]bool{} // field changed the rendered HTML under some base
+	mutable := map[string]bool{} // bumpField could mutate it under some base
+	for _, base := range bases {
+		baseHTML, baseSig := run(base)
+		if _, sig := run(base); sig != baseSig {
+			t.Fatal("signature is not deterministic for identical input")
+		}
+		for i := 0; i < typ.NumField(); i++ {
+			f := typ.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			a := base
+			if !bumpField(reflect.ValueOf(&a).Elem().Field(i)) {
+				continue
+			}
+			mutable[f.Name] = true
+			html, sig := run(a)
+			if timeDerived[f.Name] {
+				if sig != baseSig {
+					t.Errorf("signature repaints on %s, a time-derived field that must not", f.Name)
+				}
+				continue
+			}
+			if html != baseHTML {
+				changed[f.Name] = true
+				if sig == baseSig {
+					t.Errorf("signature ignores %s, a field whose change repaints the overview (base %s)", f.Name, base.SessionID)
+				}
+			}
+		}
+	}
+
+	// Require the sweep to have bitten: every field the wire carries (matched by name
+	// to an Agent field) must be mutable by bumpField and have changed the HTML under
+	// some base. The only exceptions, each with a three-word reason, are the per-poll
+	// time anchors (asserted signature-unchanged above).
+	skip := map[string]string{"IdleSecs": "per-poll time anchor"}
+	wt := reflect.TypeOf(wireRow{})
+	for i := 0; i < wt.NumField(); i++ {
+		f := wt.Field(i)
 		if !f.IsExported() {
 			continue
 		}
-		a := base
-		if !bumpField(reflect.ValueOf(&a).Elem().Field(i)) {
+		if _, ok := typ.FieldByName(f.Name); !ok {
+			continue // not carried onto the row struct under the same name
+		}
+		if _, ok := skip[f.Name]; ok {
 			continue
 		}
-		html, sig := render(a)
-		if timeDerived[f.Name] {
-			if sig != baseSig {
-				t.Errorf("signature repaints on %s, a time-derived field that must not", f.Name)
-			}
-			continue
+		if !mutable[f.Name] {
+			t.Errorf("wire field %s is a kind bumpField cannot mutate; the sweep cannot cover it", f.Name)
 		}
-		if html != baseHTML && sig == baseSig {
-			t.Errorf("signature ignores %s, a field whose change repaints the overview", f.Name)
+		if !changed[f.Name] {
+			t.Errorf("wire field %s never changed the overview HTML under any base: rendered-but-unguarded or no base activates it", f.Name)
 		}
+	}
+
+	// GroupStart/Grouped/GroupKey are recomputed after the round trip, so the sweep
+	// cannot reach them. Two rows in one (source app, branch) group render
+	// differently from two in different groups, so the signature must differ too.
+	sameHTML, sameSig := run(
+		Agent{SessionID: "g1", SourceApp: "app", Branch: "br", Status: statusWorking},
+		Agent{SessionID: "g2", SourceApp: "app", Branch: "br", Status: statusWorking})
+	diffHTML, diffSig := run(
+		Agent{SessionID: "g1", SourceApp: "app", Branch: "br", Status: statusWorking},
+		Agent{SessionID: "g2", SourceApp: "other", Branch: "zz", Status: statusWorking})
+	if sameHTML != diffHTML && sameSig == diffSig {
+		t.Error("signature ignores grouping: grouped vs ungrouped rows render differently but hash the same")
 	}
 
 	// The machine identity is assigned by the aggregator, not carried on the wire,
@@ -736,7 +788,7 @@ func TestOverviewSignatureCoversRenderedFields(t *testing.T) {
 	}
 
 	// A notice and the agent/machine counts repaint too.
-	plain := overviewData{AgentCount: 1, MachineCount: 1, Rows: []Agent{base}}
+	plain := overviewData{AgentCount: 1, MachineCount: 1, Rows: []Agent{bases[0]}}
 	withNotice := plain
 	withNotice.Notices = []peerNotice{{Entry: "p", Reason: "no answer"}}
 	if overviewSignature(withNotice) == overviewSignature(plain) {
@@ -967,7 +1019,9 @@ func TestOverviewSelfSeenClearsWhenPeerStopsReportingSelf(t *testing.T) {
 
 // TestOverviewMachineFilterOnSelfEntryShowsLocal proves ?machine=<a peer entry
 // currently hidden as a self-report> does not blank the board: it is the local
-// machine, so the local rows show.
+// machine, so the local rows show. It also proves the same remap happens in the
+// shell path and that the poll JSON carries the effective machine filter, so a
+// reload's select agrees with the rows rather than falling to a blank "all".
 func TestOverviewMachineFilterOnSelfEntryShowsLocal(t *testing.T) {
 	now := time.Now()
 	local := []Agent{{SessionID: "L1", SourceApp: "a", Branch: "b", Status: statusWorking}}
@@ -980,6 +1034,24 @@ func TestOverviewMachineFilterOnSelfEntryShowsLocal(t *testing.T) {
 	d := ag.overview(context.Background(), selfPeer, "", "", 60, now)
 	if len(d.Rows) != 1 || d.Rows[0].SessionID != "L1" {
 		t.Errorf("?machine=<self entry> should show the local rows, got %+v", d.Rows)
+	}
+	// The shell path remaps identically, so a reload selects the local machine.
+	if sh := ag.shell(selfPeer, "", "", 60); sh.FilterMachine != dashboardTitle() {
+		t.Errorf("shell FilterMachine = %q; want the local hostname (remapped)", sh.FilterMachine)
+	}
+	// The poll JSON carries the effective (remapped) machine for the select.
+	r := httptest.NewRequest(http.MethodGet, "/api/overview?machine="+selfPeer, nil)
+	r.RemoteAddr, r.Host = "127.0.0.1:9", "127.0.0.1"
+	rec := httptest.NewRecorder()
+	handleOverviewState(rec, r, ag)
+	var resp struct {
+		Machine string `json:"machine"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v\n%s", err, rec.Body.String())
+	}
+	if resp.Machine != dashboardTitle() {
+		t.Errorf("state JSON machine = %q; want the local hostname (remapped)", resp.Machine)
 	}
 }
 
