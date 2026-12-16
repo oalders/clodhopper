@@ -60,6 +60,9 @@ export default defineConfig({
       command: `node peer-proxy.cjs ${peerFront} ${peerPort}`,
       url: `http://127.0.0.1:${peerFront}/api/roster`,
       reuseExistingServer: false,
+      // The proxy starts instantly but its readiness probe forwards to the peer,
+      // which is still compiling cgo sqlite — so allow the same 300s the servers do.
+      timeout: 300_000,
       gracefulShutdown: { signal: 'SIGTERM' as const, timeout: 5_000 },
     },
     server(overviewPort, ` --peers 127.0.0.1:${peerFront}`),

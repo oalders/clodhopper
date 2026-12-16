@@ -64,7 +64,8 @@ chmod +x "$tmp/bin/ps"
 # Single-shot: landing.seen never resets and ledger.spec.ts dismisses the row, so that spec cannot retry.
 export CLODHOPPER_E2E_REPOS="$tmp/repos"
 mkdir -p "$CLODHOPPER_E2E_REPOS/queued" "$CLODHOPPER_E2E_REPOS/ejected" "$CLODHOPPER_E2E_REPOS/merged" "$CLODHOPPER_E2E_REPOS/queued-approval" "$CLODHOPPER_E2E_REPOS/draft-conflict"
-[ -z "${2-}" ] || mkdir "$CLODHOPPER_E2E_REPOS/landing"
+# Only merge mode seeds the ledger's landing row; --peers must not (it has no ledger).
+[ "${2-}" != --enable-merge ] || mkdir "$CLODHOPPER_E2E_REPOS/landing"
 cat >"$tmp/bin/gh" <<'STUB'
 #!/bin/sh
 # serve lists open PRs by --repo=, not from a worktree: draft-conflict's repo has two (block.spec.ts).

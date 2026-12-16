@@ -13,6 +13,20 @@ const peerLabel = 'e2e-peer';
 const peerEntry = '127.0.0.1:9327';
 
 const chips = (page: Page) => page.locator('table.roster tbody tr span.machinechip');
+// Rows the type-to-filter has not hidden (apply() toggles the .ck-qhide class).
+const shown = (page: Page) => page.locator('table.roster tbody tr:not(.ck-qhide)');
+
+// Count every /api/overview poll on window.__polls, settling with .catch so a
+// cancelled fetch (navigation, abort) never leaves an unhandled rejection.
+const instrumentPolls = (page: Page) =>
+  page.addInitScript(() => {
+    window.__polls = 0;
+    const orig = window.fetch;
+    window.fetch = (input, init) => {
+      if (String(input).startsWith('/api/overview')) window.__polls++;
+      return orig(input, init);
+    };
+  });
 
 test('rows from two machines share a branch group, each with its machine chip and board link', async ({ page }) => {
   await page.goto('/overview');
@@ -25,7 +39,11 @@ test('rows from two machines share a branch group, each with its machine chip an
     }
     return byGroup;
   });
-  expect(Object.values(groups).some((m) => m.includes(peerLabel) && m.some((c) => c !== peerLabel))).toBe(true);
+  // This machine's own name is in the footer; a cross-machine group holds both it
+  // and the peer (not just "some chip that isn't the peer").
+  const localName = (await page.locator('.ck-footer .host').textContent())!.trim();
+  expect(localName).not.toBe(peerLabel);
+  expect(Object.values(groups).some((m) => m.includes(peerLabel) && m.includes(localName))).toBe(true);
 
   // Local rows link to this machine's own board; the peer's to the configured entry.
   const hrefs = await page.locator('td.link a').evaluateAll((as) => [...new Set(as.map((a) => a.getAttribute('href')))]);
@@ -68,7 +86,9 @@ test('a hidden tab stops polling and polls once on return', async ({ page }) => 
       window.__polls++;
       window.__pending++;
       const p = orig(input, init);
-      p.then((r) => r.clone().text()).finally(() => window.__pending--);
+      p.then((r) => r.clone().text())
+        .catch(() => {})
+        .finally(() => window.__pending--);
       return p;
     };
   });
@@ -133,4 +153,119 @@ test('the phone card does not overflow sideways and keeps a 44px board link', as
   const box = await page.locator('td.link a').first().boundingBox();
   expect(box!.width).toBeGreaterThanOrEqual(44);
   expect(box!.height).toBeGreaterThanOrEqual(44);
+});
+
+// (a) The page's own script and stylesheet source must live in <script>/<style>,
+// never leak into the rendered text (innerText skips those elements and hidden nodes).
+test('no script or stylesheet source shows up as visible page text', async ({ page }) => {
+  await page.goto('/overview');
+  await expect(chips(page).first()).toBeVisible();
+  const text = await page.evaluate(() => document.body.innerText);
+  for (const marker of ['function ', 'addEventListener(', 'getElementById(', 'color-mix(', '@media ']) {
+    expect(text, `"${marker}" must not appear as visible text`).not.toContain(marker);
+  }
+});
+
+// (f) The dashboard advertises the overview when peers are configured.
+test('the dashboard links to the overview', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('a[href="/overview"]')).toHaveCount(1);
+});
+
+// (b) Type-to-filter narrows the roster, shows a no-match line, and Escape clears it.
+test('the text filter narrows rows, shows no-match, and Escape clears it', async ({ page }) => {
+  await page.goto('/overview');
+  await expect(chips(page).first()).toBeVisible();
+  const all = await shown(page).count();
+  expect(all).toBeGreaterThan(1);
+
+  const box = page.locator('#ck-q');
+  await box.fill(peerLabel);
+  await expect.poll(() => shown(page).count()).toBeLessThan(all);
+  const chipTexts = await shown(page).locator('span.machinechip').allTextContents();
+  expect(new Set(chipTexts)).toEqual(new Set([peerLabel]));
+
+  await box.fill('zzz-no-such-row-zzz');
+  await expect(page.locator('#ck-qnone')).toBeVisible();
+  await expect.poll(() => shown(page).count()).toBe(0);
+
+  await box.press('Escape');
+  await expect(page.locator('#ck-qnone')).toBeHidden();
+  await expect(box).toHaveValue('');
+  await expect.poll(() => shown(page).count()).toBe(all);
+});
+
+// (c) The source_app and branch selects fill from the first poll and narrow the roster.
+test('the source_app and branch selects fill from the poll and narrow the roster', async ({ page }) => {
+  await page.goto('/overview');
+  await expect(chips(page).first()).toBeVisible();
+
+  const source = page.locator('#source_app');
+  const branch = page.locator('#branch');
+  // The shell ships just the "all" option; the first poll adds the real ones.
+  await expect.poll(() => source.locator('option').count()).toBeGreaterThan(1);
+  await expect.poll(() => branch.locator('option').count()).toBeGreaterThan(1);
+
+  const pick = (await source.locator('option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value).filter((v) => v)))[0];
+  await source.selectOption(pick);
+  await expect(page).toHaveURL(new RegExp(`source_app=${pick}`));
+  await expect(chips(page).first()).toBeVisible();
+  const narrowed = await page
+    .locator('table.roster tbody tr')
+    .evaluateAll((trs, want) => trs.every((tr) => tr.querySelector('td[data-label="app"]')?.textContent?.trim() === want), pick);
+  expect(narrowed).toBe(true);
+});
+
+// (d) The auto-refresh select drives the poll cadence, and "0" stops the interval.
+test('the auto-refresh select changes the cadence and 0 stops polling', async ({ page }) => {
+  await instrumentPolls(page);
+  await page.clock.install();
+  await page.goto('/overview?refresh=5');
+  await expect(chips(page).first()).toBeVisible();
+
+  await page.locator('#refresh').selectOption('0');
+  await expect(page).toHaveURL(/refresh=0/);
+  await expect(chips(page).first()).toBeVisible();
+  // One unconditional poll fires on load even with auto-refresh off; after that the
+  // interval is never armed, so advancing the clock adds no further polls.
+  await expect.poll(() => page.evaluate(() => window.__polls)).toBeGreaterThanOrEqual(1);
+  const base = await page.evaluate(() => window.__polls);
+  await page.clock.runFor(60_000);
+  expect(await page.evaluate(() => window.__polls)).toBe(base);
+});
+
+// (e) A changed signature repaints #content in place (no navigation) and the live
+// text filter re-applies to the fresh rows the swap brought in.
+test('a changed signature repaints in place and the text filter survives it', async ({ page }) => {
+  let polls = 0;
+  await page.route('**/api/overview*', async (route) => {
+    const resp = await route.fetch();
+    const json = await resp.json();
+    polls++;
+    // From the second poll on, hand back a fresh signature so each poll repaints.
+    await route.fulfill({ response: resp, json: polls >= 2 ? { ...json, signature: `forced-${polls}` } : json });
+  });
+  await page.goto('/overview?refresh=1');
+  await expect(chips(page).first()).toBeVisible();
+
+  const content = page.locator('#content');
+  const all = await shown(page).count();
+  expect(all).toBeGreaterThan(1);
+
+  await page.locator('#ck-q').fill(peerLabel);
+  await expect.poll(() => shown(page).count()).toBeLessThan(all);
+  const narrowed = await shown(page).count();
+
+  const url = page.url();
+  // A child sentinel inside #content is wiped when the poller swaps its innerHTML.
+  await content.evaluate((el) => {
+    const s = document.createElement('span');
+    s.id = 'swap-sentinel';
+    el.appendChild(s);
+  });
+  await expect(page.locator('#swap-sentinel')).toHaveCount(0); // a repaint happened
+  expect(page.url()).toBe(url); // and it was not a navigation
+  // The filter re-applied to the swapped-in rows: still narrowed, term still set.
+  await expect.poll(() => shown(page).count()).toBe(narrowed);
+  await expect(page.locator('#ck-q')).toHaveValue(peerLabel);
 });
