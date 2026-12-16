@@ -186,8 +186,8 @@ type peerMemo struct {
 // machineOption is one entry of the overview's machine dropdown, which lists
 // every configured machine whether or not it answered this render.
 type machineOption struct {
-	Key   string // the filter key (?machine=<key>): a peer entry, or the local hostname
-	Label string // display label: the peer's last reported host, else its entry
+	Key   string `json:"value"` // the filter key (?machine=<key>): a peer entry, or the local hostname
+	Label string `json:"label"` // display label: the peer's last reported host, else its entry
 }
 
 // overviewData is everything the overview render needs: the merged roster plus
@@ -334,11 +334,23 @@ func (ag *aggregator) notice(entry, reason string, now time.Time) *peerNotice {
 	return &peerNotice{Entry: entry, Reason: reason, LastSeen: last}
 }
 
-// remember records a peer's successful fetch time and label.
+// remember records a peer's successful fetch time and label. A peer that once
+// reported our own hostname but now reports its own is no longer self, so its
+// selfSeen flag is cleared under the same lock — else it would stay hidden from
+// the dropdown and count until a restart.
 func (ag *aggregator) remember(entry, label string, now time.Time) {
 	ag.mu.Lock()
 	ag.lastSeen[entry] = peerMemo{at: now, label: label}
+	delete(ag.selfSeen, entry)
 	ag.mu.Unlock()
+}
+
+// selfReported reports whether entry is a peer currently hidden as a self-report
+// (it answered with this machine's own hostname on its last successful fetch).
+func (ag *aggregator) selfReported(entry string) bool {
+	ag.mu.Lock()
+	defer ag.mu.Unlock()
+	return ag.selfSeen[entry]
 }
 
 // machines lists the machines for the dropdown: the local machine first, then
@@ -421,6 +433,13 @@ func (ag *aggregator) overview(ctx context.Context, machine, source, branch stri
 	sortRoster(rows)
 	markGroups(rows)
 
+	// A ?machine= filter naming this machine — our hostname, or a peer entry
+	// currently hidden as a self-report — is the local machine; remap it so it does
+	// not fall through to an empty board while the dropdown shows "all".
+	if machine != "" && !strings.EqualFold(machine, ag.self) && ag.selfReported(machine) {
+		machine = ag.self
+	}
+
 	sources := overviewSources(rows, source)
 	branches := rosterBranches(rows, branch)
 	rows = filterOverview(rows, machine, source, branch)
@@ -502,22 +521,22 @@ func overviewSources(rows []Agent, selected string) []string {
 // still repaints: its Status and WaitingOn count are hashed.
 //
 // ModelLabel/ModelTier are derived from Model (modelLabel), so hashing Model
-// covers the model chip; GroupKey/GroupStart/Grouped/NestDepth cover the
-// grouping accents and dividers rowClass emits.
+// covers the model chip; GroupKey/GroupStart/Grouped cover the grouping accents
+// and dividers rowClass emits. NestDepth and BlockedAlso are deliberately NOT
+// hashed: nestBlocked never runs on the overview (so NestDepth stays 0 and no
+// nestmark is rendered) and the wire carries no BlockedAlso, so neither can ever
+// be set on an overview row — hashing them would only pretend the overview nests.
 func overviewSignature(d overviewData) string {
 	h := fnv.New64a()
 	fmt.Fprintf(h, "a:%d|m:%d", d.AgentCount, d.MachineCount)
 	for _, a := range d.Rows {
-		fmt.Fprintf(h, "|r:%q:%q:%q:%q:%d:%t:%t:%d:%q:%q:%q:%q:%t:%q:%q:%q:%q:%q:%q:%q:%t:%q:%d:%d:%t:%t:%q:%q:%d:%t:%q:%q",
-			a.Machine, a.MachineLabel, a.MachineLink, a.SessionID, a.StatusRank, a.GroupStart, a.Grouped, a.NestDepth, a.GroupKey,
+		fmt.Fprintf(h, "|r:%q:%q:%q:%q:%d:%t:%t:%q:%q:%q:%q:%t:%q:%q:%q:%q:%q:%q:%q:%t:%q:%d:%d:%t:%t:%q:%q:%d:%t:%q:%q",
+			a.Machine, a.MachineLabel, a.MachineLink, a.SessionID, a.StatusRank, a.GroupStart, a.Grouped, a.GroupKey,
 			a.SourceApp, a.Branch, a.Worktree, a.Rebasing, a.BranchGuess, a.TmuxSession, a.ClaudeName,
 			a.Status, a.WaitingOn, a.WaitingOnDetail, a.Doing, a.DoingActive, a.Model,
 			a.CIFails, a.CIPasses, a.CIConflict, a.CIDraft, a.CIDone, a.CIQueue, a.CIQueuePos, a.CIQueueStuck, a.CIQueueReason,
 			a.CI)
 		fmt.Fprintf(h, ":%q", a.BlockedOn)
-		for _, l := range a.BlockedAlso {
-			fmt.Fprintf(h, ":%q", l)
-		}
 	}
 	for _, n := range d.Notices {
 		fmt.Fprintf(h, "|u:%q:%q:%t", n.Entry, n.Reason, n.Local)
@@ -592,5 +611,6 @@ func handleOverviewState(w http.ResponseWriter, r *http.Request, ag *aggregator)
 		"html":      html,
 		"sources":   data.Sources,
 		"branches":  data.Branches,
+		"machines":  data.Machines, // so the poller can refill the machine select (a self entry only becomes known on the first poll)
 	})
 }

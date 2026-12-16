@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -341,10 +343,17 @@ func TestOverviewContentRendersMachineChipsAndLinks(t *testing.T) {
 	if got := byChip["studio"]; got != "http://"+entry+"/" {
 		t.Errorf("peer chip studio links to %q; want http://%s/", got, entry)
 	}
-	// One cross-machine cluster: every row shares the same data-group.
+	// One cross-machine cluster: every row shares the same NON-EMPTY data-group. The
+	// non-empty check matters — a missing attribute reads as "" from attrVal, which
+	// would otherwise collapse to a single empty group and pass vacuously.
 	groups := map[string]bool{}
 	for _, r := range rows {
-		groups[attrVal(firstTag(r, "tr"), "data-group")] = true
+		g := attrVal(firstTag(r, "tr"), "data-group")
+		if g == "" {
+			t.Errorf("row missing a data-group:\n%s", r)
+			continue
+		}
+		groups[g] = true
 	}
 	if len(groups) != 1 {
 		t.Errorf("rows span %d groups; want one cross-machine cluster: %v", len(groups), groups)
@@ -545,16 +554,6 @@ func TestNormalizePeers(t *testing.T) {
 	}
 }
 
-// A session-blocked overview row carries no BlockedOnSession, so its chip is a
-// plain label: a blockjump button would be inert there (no jump handler).
-func TestOverviewBlockedRowHasLabelNotJumpButton(t *testing.T) {
-	local := []Agent{{SessionID: "L1", SourceApp: "a", Branch: "b", Status: statusBlocked, BlockedOn: "fix-1235"}}
-	html := mustRenderOverview(t, testAggregator(nil, local).overview(context.Background(), "", "", "", 60, time.Now()))
-	if !strings.Contains(html, "fix-1235") || strings.Contains(html, "blockjump") {
-		t.Errorf("want the blocked-on label and no blockjump button:\n%s", html)
-	}
-}
-
 var (
 	scriptSpanRE = regexp.MustCompile(`(?s)<script\b[^>]*>.*?</script>`)
 	styleSpanRE  = regexp.MustCompile(`(?s)<style\b[^>]*>.*?</style>`)
@@ -636,92 +635,117 @@ func sigOf(rows ...Agent) string {
 	return overviewSignature(overviewData{AgentCount: len(rows), MachineCount: 1, Rows: rows})
 }
 
-// TestOverviewSignatureCoversRenderedFields proves overviewSignature changes when
-// any field the row template renders changes (so a real change always repaints),
-// and does NOT change for the purely time-derived fields that are rebased on the
-// aggregator's clock every poll (so a steady board does not repaint every second).
-func TestOverviewSignatureCoversRenderedFields(t *testing.T) {
-	base := Agent{
-		Machine: "m", MachineLabel: "ml", MachineLink: "http://m/",
-		SessionID: "s1", StatusRank: 3, GroupStart: true, Grouped: true, NestDepth: 1, GroupKey: "g",
-		SourceApp: "app", Branch: "br", Worktree: "wt", Rebasing: true, BranchGuess: "bg",
-		TmuxSession: "ts", ClaudeName: "cn",
-		Status: "working", WaitingOn: "2 agents", WaitingOnDetail: "1 agent, 1 shell",
-		Doing: "editing", DoingActive: true, Model: "claude-opus-4-8",
-		CIFails: 1, CIPasses: 2, CIConflict: true, CIDraft: true, CIDone: "merged",
-		CIQueue: "queued", CIQueuePos: 4, CIQueueStuck: true, CIQueueReason: "rolled off", CI: "green",
-		BlockedOn: "bo", BlockedAlso: []string{"also"},
-		// Time-derived, rebased every poll — must not feed the signature.
-		IdleSecs: 10, IdleSince: 1000, Idle: "10s", SubagentSince: 900, SubagentAge: "1m",
+// bumpField sets fv to a value different from its current one. It handles the
+// kinds the wire carries (string/bool/int); every wire field is one of these, so
+// an unsupported kind the sweep skips can never be a rendered field.
+func bumpField(fv reflect.Value) bool {
+	switch fv.Kind() {
+	case reflect.String:
+		fv.SetString(fv.String() + "_x")
+	case reflect.Bool:
+		fv.SetBool(!fv.Bool())
+	case reflect.Int, reflect.Int64:
+		fv.SetInt(fv.Int() + 1)
+	default:
+		return false
 	}
-	baseSig := sigOf(base)
-	if sigOf(base) != baseSig {
+	return true
+}
+
+// TestOverviewSignatureCoversRenderedFields derives from behaviour instead of a
+// hand copy of the signature's field list: it mutates each exported Agent field in
+// turn, drives it through the REAL overview path (the wire round-trip, sort,
+// grouping and signature that overview() runs), renders the result, and requires
+// that whenever the rendered HTML changes the signature changes too. So a newly
+// rendered field left out of the signature fails here even though nobody updated
+// this test. Fields the wire drops (Cwd, BlockedOnSession, NestDepth, BlockedAlso,
+// …) never reach the rendered row, so mutating them changes nothing and needs no
+// coverage — that is the point of the round-trip. The only exceptions are the
+// time anchors rebased every poll (idle/subagent ages), which DO change the HTML
+// but must NOT repaint; they are asserted to leave the signature unchanged.
+func TestOverviewSignatureCoversRenderedFields(t *testing.T) {
+	now := time.Now()
+	base := Agent{
+		SessionID: "s1", SourceApp: "app", Branch: "br", Worktree: "wt", Rebasing: true,
+		BranchGuess: "bg", TmuxSession: "ts", ClaudeName: "cn",
+		Status: statusSubagents, StatusRank: 3, WaitingOn: "2 agents", WaitingOnDetail: "1 agent, 1 shell",
+		SubagentSince: now.Unix() - 90, Doing: "editing", DoingActive: true, Model: "claude-opus-4-8",
+		CI: "green", CIFails: 1, CIPasses: 2, CIConflict: true, CIDraft: true,
+		CIQueueStuck: true, CIQueueReason: "rolled off", BlockedOn: "bo", IdleSecs: 30,
+	}
+
+	// render drives an agent through the production overview path and returns the
+	// swapped HTML and the signature overview() computed for it.
+	render := func(a Agent) (string, string) {
+		t.Helper()
+		d := testAggregator(nil, []Agent{a}).overview(context.Background(), "", "", "", 60, now)
+		return mustRenderOverview(t, d), d.Signature
+	}
+	baseHTML, baseSig := render(base)
+	if _, sig := render(base); sig != baseSig {
 		t.Fatal("signature is not deterministic for identical input")
 	}
 
-	rendered := []struct {
-		name string
-		mut  func(*Agent)
-	}{
-		{"Machine", func(a *Agent) { a.Machine = "other" }},
-		{"MachineLabel", func(a *Agent) { a.MachineLabel = "other" }},
-		{"MachineLink", func(a *Agent) { a.MachineLink = "http://other/" }},
-		{"SessionID", func(a *Agent) { a.SessionID = "s2" }},
-		{"StatusRank", func(a *Agent) { a.StatusRank = 4 }},
-		{"GroupStart", func(a *Agent) { a.GroupStart = false }},
-		{"Grouped", func(a *Agent) { a.Grouped = false }},
-		{"NestDepth", func(a *Agent) { a.NestDepth = 2 }},
-		{"GroupKey", func(a *Agent) { a.GroupKey = "g2" }},
-		{"SourceApp", func(a *Agent) { a.SourceApp = "app2" }},
-		{"Branch", func(a *Agent) { a.Branch = "br2" }},
-		{"Worktree", func(a *Agent) { a.Worktree = "wt2" }},
-		{"Rebasing", func(a *Agent) { a.Rebasing = false }},
-		{"BranchGuess", func(a *Agent) { a.BranchGuess = "bg2" }},
-		{"TmuxSession", func(a *Agent) { a.TmuxSession = "ts2" }},
-		{"ClaudeName", func(a *Agent) { a.ClaudeName = "cn2" }},
-		{"Status", func(a *Agent) { a.Status = "idle" }},
-		{"WaitingOn", func(a *Agent) { a.WaitingOn = "3 agents" }},
-		{"WaitingOnDetail", func(a *Agent) { a.WaitingOnDetail = "2 agents" }},
-		{"Doing", func(a *Agent) { a.Doing = "testing" }},
-		{"DoingActive", func(a *Agent) { a.DoingActive = false }},
-		{"Model", func(a *Agent) { a.Model = "claude-sonnet-4-6" }},
-		{"CIFails", func(a *Agent) { a.CIFails = 9 }},
-		{"CIPasses", func(a *Agent) { a.CIPasses = 9 }},
-		{"CIConflict", func(a *Agent) { a.CIConflict = false }},
-		{"CIDraft", func(a *Agent) { a.CIDraft = false }},
-		{"CIDone", func(a *Agent) { a.CIDone = "closed" }},
-		{"CIQueue", func(a *Agent) { a.CIQueue = "queue-failing" }},
-		{"CIQueuePos", func(a *Agent) { a.CIQueuePos = 9 }},
-		{"CIQueueStuck", func(a *Agent) { a.CIQueueStuck = false }},
-		{"CIQueueReason", func(a *Agent) { a.CIQueueReason = "other" }},
-		{"CI", func(a *Agent) { a.CI = "failing" }},
-		{"BlockedOn", func(a *Agent) { a.BlockedOn = "bo2" }},
-		{"BlockedAlso", func(a *Agent) { a.BlockedAlso = []string{"also", "more"} }},
+	// The per-poll time anchors: mutating these DOES change the rendered idle /
+	// subagent text, but the signature must ignore them so a steady board does not
+	// repaint every second. (IdleSecs and SubagentSince are the wire knobs; the
+	// humanised Idle/IdleSince/SubagentAge are regenerated from them downstream.)
+	timeDerived := map[string]bool{
+		"IdleSecs": true, "IdleSince": true, "Idle": true,
+		"SubagentSince": true, "SubagentAge": true,
 	}
-	for _, c := range rendered {
+
+	typ := reflect.TypeOf(base)
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		if !f.IsExported() {
+			continue
+		}
 		a := base
-		c.mut(&a)
-		if sigOf(a) == baseSig {
-			t.Errorf("signature ignores a change to %s, a rendered field", c.name)
+		if !bumpField(reflect.ValueOf(&a).Elem().Field(i)) {
+			continue
+		}
+		html, sig := render(a)
+		if timeDerived[f.Name] {
+			if sig != baseSig {
+				t.Errorf("signature repaints on %s, a time-derived field that must not", f.Name)
+			}
+			continue
+		}
+		if html != baseHTML && sig == baseSig {
+			t.Errorf("signature ignores %s, a field whose change repaints the overview", f.Name)
 		}
 	}
 
-	timeOnly := []struct {
+	// The machine identity is assigned by the aggregator, not carried on the wire,
+	// so the round-trip above fixes it; cover the three machine fields directly.
+	for _, c := range []struct {
 		name string
 		mut  func(*Agent)
 	}{
-		{"IdleSecs", func(a *Agent) { a.IdleSecs = 999 }},
-		{"IdleSince", func(a *Agent) { a.IdleSince = 999999 }},
-		{"Idle", func(a *Agent) { a.Idle = "99s" }},
-		{"SubagentSince", func(a *Agent) { a.SubagentSince = 1 }},
-		{"SubagentAge", func(a *Agent) { a.SubagentAge = "99m" }},
-	}
-	for _, c := range timeOnly {
-		a := base
-		c.mut(&a)
-		if sigOf(a) != baseSig {
-			t.Errorf("signature changes on %s, a time-derived field that must not repaint", c.name)
+		{"Machine", func(a *Agent) { a.Machine = "m2" }},
+		{"MachineLabel", func(a *Agent) { a.MachineLabel = "l2" }},
+		{"MachineLink", func(a *Agent) { a.MachineLink = "http://m2/" }},
+	} {
+		m := Agent{SessionID: "s", Machine: "m1", MachineLabel: "l1", MachineLink: "http://m1/"}
+		ref := sigOf(m)
+		c.mut(&m)
+		if sigOf(m) == ref {
+			t.Errorf("signature ignores %s", c.name)
 		}
+	}
+
+	// A notice and the agent/machine counts repaint too.
+	plain := overviewData{AgentCount: 1, MachineCount: 1, Rows: []Agent{base}}
+	withNotice := plain
+	withNotice.Notices = []peerNotice{{Entry: "p", Reason: "no answer"}}
+	if overviewSignature(withNotice) == overviewSignature(plain) {
+		t.Error("signature ignores an added notice")
+	}
+	moreCounts := plain
+	moreCounts.AgentCount, moreCounts.MachineCount = 2, 3
+	if overviewSignature(moreCounts) == overviewSignature(plain) {
+		t.Error("signature ignores the agent/machine counts")
 	}
 }
 
@@ -732,10 +756,13 @@ func TestOverviewSignatureCoversRenderedFields(t *testing.T) {
 // block-jump button) the other lacks.
 func TestOverviewLocalAndPeerRowRenderIdentically(t *testing.T) {
 	now := time.Now()
+	// A blocked row with a BlockedOn label AND a BlockedOnSession: on / the latter
+	// would make the chip a jump button, so dropping it on the wire is what makes
+	// the "no jump button" negative below real, not vacuous.
 	a := Agent{
 		SessionID: "S1", SourceApp: "clod", Branch: "fix-279", Worktree: "wt",
-		TmuxSession: "sess", ClaudeName: "Ada", Status: statusWorking, Model: "claude-opus-4-8",
-		Cwd: "/secret/wt", BlockedOnSession: "X", // local-only fields the wire must drop
+		TmuxSession: "sess", ClaudeName: "Ada", Status: statusBlocked, Model: "claude-opus-4-8",
+		BlockedOn: "fix-1235", BlockedOnSession: "X", Cwd: "/secret/wt", // local-only fields the wire must drop
 	}
 	localRows := bodyRows(t, mustRenderOverview(t, testAggregator(nil, []Agent{a}).overview(context.Background(), "", "", "", 60, now)))
 	entry := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{toWireRow(a, now)}})
@@ -744,7 +771,34 @@ func TestOverviewLocalAndPeerRowRenderIdentically(t *testing.T) {
 	if len(localRows) != 1 || len(peerRows) != 1 {
 		t.Fatalf("want one row each, got local=%d peer=%d", len(localRows), len(peerRows))
 	}
-	lc, pc := rowCells(localRows[0]), rowCells(peerRows[0])
+
+	// Concrete cell values on the local row, so a field silently dropped from
+	// toWireRow/toAgent (which both sides share) fails here, not just a mismatch.
+	lr := localRows[0]
+	if got := textOf(cellByLabel(t, lr, "app")); got != "clod" {
+		t.Errorf("app cell = %q; want clod", got)
+	}
+	if got := textOf(cellByLabel(t, lr, "branch")); !strings.Contains(got, "fix-279") {
+		t.Errorf("branch cell = %q; want it to contain fix-279", got)
+	}
+	if got := textOf(cellByLabel(t, lr, "status")); !strings.Contains(got, "fix-1235") {
+		t.Errorf("status cell = %q; want the blocked-on label", got)
+	}
+	if got := textOf(cellByLabel(t, lr, "model")); got != "Opus 4.8" {
+		t.Errorf("model cell = %q; want Opus 4.8", got)
+	}
+	if got := textOf(cellByLabel(t, lr, "machine")); got != dashboardTitle() {
+		t.Errorf("machine cell = %q; want the local hostname", got)
+	}
+	// The local-only affordances must never appear on either kind of row.
+	if strings.Contains(lr, "blockjump") {
+		t.Errorf("blocked overview row has a jump button:\n%s", lr)
+	}
+	if strings.Contains(lr, "copycwd") || strings.Contains(lr, "/secret/wt") {
+		t.Errorf("overview row leaked the cwd:\n%s", lr)
+	}
+
+	lc, pc := rowCells(lr), rowCells(peerRows[0])
 	if len(lc) != len(pc) {
 		t.Fatalf("cell counts differ: local=%d peer=%d", len(lc), len(pc))
 	}
@@ -833,6 +887,127 @@ func TestOverviewPeerFetchHardening(t *testing.T) {
 			t.Errorf("notices = %+v; want one mentioning 500", d.Notices)
 		}
 	})
+}
+
+// TestOverviewStateJSONCarriesMachines proves the poll response carries the
+// machine list (so the page can refill the machine select without a reload) and
+// that a self-reporting peer is absent from it, since it IS the local machine.
+func TestOverviewStateJSONCarriesMachines(t *testing.T) {
+	peer := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{{SessionID: "P1", SourceApp: "a", Branch: "b", Status: statusWaiting}}})
+	selfPeer := wirePeer(t, rosterWire{Host: dashboardTitle(), Rows: []wireRow{{SessionID: "DUP", SourceApp: "a", Branch: "b"}}})
+	ag := testAggregator([]string{peer, selfPeer}, nil)
+
+	r := httptest.NewRequest(http.MethodGet, "/api/overview", nil)
+	r.RemoteAddr, r.Host = "127.0.0.1:9", "127.0.0.1"
+	rec := httptest.NewRecorder()
+	handleOverviewState(rec, r, ag)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d", rec.Code)
+	}
+	var resp struct {
+		Machines []struct {
+			Value string `json:"value"`
+			Label string `json:"label"`
+		} `json:"machines"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v\n%s", err, rec.Body.String())
+	}
+	keys := map[string]bool{}
+	for _, m := range resp.Machines {
+		keys[m.Value] = true
+	}
+	if !keys[dashboardTitle()] {
+		t.Errorf("machines JSON missing the local machine: %+v", resp.Machines)
+	}
+	if !keys[peer] {
+		t.Errorf("machines JSON missing the peer %q: %+v", peer, resp.Machines)
+	}
+	if keys[selfPeer] {
+		t.Errorf("self-reporting peer leaked into the machines JSON: %+v", resp.Machines)
+	}
+}
+
+// TestOverviewSelfSeenClearsWhenPeerStopsReportingSelf proves a peer hidden as a
+// self-report reappears in the roster and dropdown once it answers with its own
+// hostname — selfSeen must not stick until a restart.
+func TestOverviewSelfSeenClearsWhenPeerStopsReportingSelf(t *testing.T) {
+	now := time.Now()
+	var asSelf atomic.Bool
+	asSelf.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		host := "studio"
+		if asSelf.Load() {
+			host = dashboardTitle()
+		}
+		_ = json.NewEncoder(w).Encode(rosterWire{Host: host, Rows: []wireRow{{SessionID: "P1", SourceApp: "a", Branch: "b", Status: statusWaiting}}})
+	}))
+	t.Cleanup(srv.Close)
+	entry := strings.TrimPrefix(srv.URL, "http://")
+	ag := testAggregator([]string{entry}, nil)
+
+	// First poll: it reports our hostname, so it is hidden (no rows, no dropdown entry).
+	if d := ag.overview(context.Background(), "", "", "", 60, now); len(d.Rows) != 0 || len(d.Machines) != 1 {
+		t.Fatalf("self-reporting peer not hidden: rows=%+v machines=%+v", d.Rows, d.Machines)
+	}
+	// It now reports its own hostname: selfSeen must clear, so it returns.
+	asSelf.Store(false)
+	d := ag.overview(context.Background(), "", "", "", 60, now)
+	if len(d.Rows) != 1 || d.Rows[0].SessionID != "P1" {
+		t.Fatalf("peer did not reappear after reporting its own host: %+v", d.Rows)
+	}
+	found := false
+	for _, m := range d.Machines {
+		found = found || m.Key == entry
+	}
+	if !found {
+		t.Errorf("peer missing from the dropdown after selfSeen cleared: %+v", d.Machines)
+	}
+}
+
+// TestOverviewMachineFilterOnSelfEntryShowsLocal proves ?machine=<a peer entry
+// currently hidden as a self-report> does not blank the board: it is the local
+// machine, so the local rows show.
+func TestOverviewMachineFilterOnSelfEntryShowsLocal(t *testing.T) {
+	now := time.Now()
+	local := []Agent{{SessionID: "L1", SourceApp: "a", Branch: "b", Status: statusWorking}}
+	selfPeer := wirePeer(t, rosterWire{Host: dashboardTitle(), Rows: []wireRow{{SessionID: "DUP", SourceApp: "a", Branch: "b"}}})
+	ag := testAggregator([]string{selfPeer}, local)
+	// Learn that selfPeer reports our hostname.
+	if d := ag.overview(context.Background(), "", "", "", 60, now); len(d.Rows) != 1 {
+		t.Fatalf("setup: want the local row only, got %+v", d.Rows)
+	}
+	d := ag.overview(context.Background(), selfPeer, "", "", 60, now)
+	if len(d.Rows) != 1 || d.Rows[0].SessionID != "L1" {
+		t.Errorf("?machine=<self entry> should show the local rows, got %+v", d.Rows)
+	}
+}
+
+// TestOverviewLocalBuildFailureStillRendersPeers proves a failed local roster
+// build becomes a notice for this machine while the peers' rows still render.
+func TestOverviewLocalBuildFailureStillRendersPeers(t *testing.T) {
+	now := time.Now()
+	entry := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{{SessionID: "P1", SourceApp: "a", Branch: "b", Status: statusWaiting}}})
+	ag := newAggregator([]string{entry}, "127.0.0.1", nil, newFederateClient(), func(time.Time) ([]Agent, error) {
+		return nil, errors.New("boom")
+	})
+	d := ag.overview(context.Background(), "", "", "", 60, now)
+
+	if len(d.Rows) != 1 || d.Rows[0].SessionID != "P1" {
+		t.Fatalf("peer rows should still render after a local build failure: %+v", d.Rows)
+	}
+	var local *peerNotice
+	for i := range d.Notices {
+		if d.Notices[i].Local {
+			local = &d.Notices[i]
+		}
+	}
+	if local == nil || local.Entry != dashboardTitle() {
+		t.Fatalf("want a local-machine notice, got %+v", d.Notices)
+	}
+	if d.MachineCount != 1 {
+		t.Errorf("MachineCount = %d; want 1 (the peer only; local did not build)", d.MachineCount)
+	}
 }
 
 // --- HTML structure helpers --------------------------------------------------
