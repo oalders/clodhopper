@@ -221,7 +221,7 @@ test('the source_app and branch selects fill from the poll and narrow the roster
 
   const pick = (await source.locator('option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value).filter((v) => v)))[0];
   await source.selectOption(pick);
-  expect(new URL(page.url()).searchParams.get('source_app')).toBe(pick);
+  await expect.poll(() => new URL(page.url()).searchParams.get('source_app')).toBe(pick);
   await expect(chips(page).first()).toBeVisible();
   const narrowed = await page
     .locator('table.roster tbody tr')
@@ -229,14 +229,18 @@ test('the source_app and branch selects fill from the poll and narrow the roster
   expect(narrowed).toBe(true);
 
   // The branch select narrows too. The branch cell holds the name plus a worktree
-  // / session / claude-name suffix, so match by containment.
-  const want = (await branch.locator('option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value).filter((v) => v)))[0];
-  await branch.selectOption(want);
-  await expect.poll(() => new URL(page.url()).searchParams.get('branch')).toBe(want);
+  // / session / claude-name suffix, so match by containment. The branch list is not
+  // narrowed by the source app, so drop that filter first: any listed branch then has a row.
+  await page.goto('/overview');
+  await expect(chips(page).first()).toBeVisible();
+  await expect.poll(() => branch.locator('option').count()).toBeGreaterThan(1);
+  const wantBranch = (await branch.locator('option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value).filter((v) => v)))[0];
+  await branch.selectOption(wantBranch);
+  await expect.poll(() => new URL(page.url()).searchParams.get('branch')).toBe(wantBranch);
   await expect(chips(page).first()).toBeVisible();
   const cells = await page.locator('table.roster tbody tr td[data-label="branch"]').allTextContents();
   expect(cells.length).toBeGreaterThan(0);
-  expect(cells.filter((t) => !t.includes(want))).toEqual([]);
+  expect(cells.filter((t) => !t.includes(wantBranch))).toEqual([]);
 });
 
 // (d) The auto-refresh select drives the poll cadence, and "0" stops the interval.
