@@ -757,16 +757,35 @@ func TestOverviewSignatureCoversRenderedFields(t *testing.T) {
 	}
 
 	// GroupStart/Grouped/GroupKey are recomputed after the round trip, so the sweep
-	// cannot reach them. Two rows in one (source app, branch) group render
-	// differently from two in different groups, so the signature must differ too.
-	sameHTML, sameSig := run(
-		Agent{SessionID: "g1", SourceApp: "app", Branch: "br", Status: statusWorking},
-		Agent{SessionID: "g2", SourceApp: "app", Branch: "br", Status: statusWorking})
-	diffHTML, diffSig := run(
-		Agent{SessionID: "g1", SourceApp: "app", Branch: "br", Status: statusWorking},
-		Agent{SessionID: "g2", SourceApp: "other", Branch: "zz", Status: statusWorking})
-	if sameHTML != diffHTML && sameSig == diffSig {
-		t.Error("signature ignores grouping: grouped vs ungrouped rows render differently but hash the same")
+	// cannot reach them. Hand-built rows identical except for one group field: when
+	// that flip changes the rendered HTML, the signature must change too.
+	groupRows := func(mut func(*Agent)) overviewData {
+		rows := []Agent{
+			{SessionID: "g1", SourceApp: "app", Branch: "br", GroupStart: true, Grouped: true, GroupKey: "k"},
+			{SessionID: "g2", SourceApp: "app", Branch: "br", Grouped: true, GroupKey: "k"},
+		}
+		mut(&rows[1])
+		return overviewData{AgentCount: 2, MachineCount: 1, Rows: rows}
+	}
+	groupBase := groupRows(func(*Agent) {})
+	groupBaseHTML := mustRenderOverview(t, groupBase)
+	groupHTMLChanged := false
+	for name, mut := range map[string]func(*Agent){
+		"GroupStart": func(a *Agent) { a.GroupStart = !a.GroupStart },
+		"Grouped":    func(a *Agent) { a.Grouped = !a.Grouped },
+		"GroupKey":   func(a *Agent) { a.GroupKey += "_x" },
+	} {
+		d := groupRows(mut)
+		if mustRenderOverview(t, d) == groupBaseHTML {
+			continue
+		}
+		groupHTMLChanged = true
+		if overviewSignature(d) == overviewSignature(groupBase) {
+			t.Errorf("signature ignores %s, a group field whose change repaints the overview", name)
+		}
+	}
+	if !groupHTMLChanged {
+		t.Error("no group field changed the overview HTML; the grouping case is vacuous")
 	}
 
 	// The machine identity is assigned by the aggregator, not carried on the wire,
