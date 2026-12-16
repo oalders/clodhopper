@@ -96,7 +96,7 @@ Building from source requires CGO (a C compiler) because it uses
 
 ```bash
 clodhopper ingest --source-app myapp       # reads one hook event as JSON on stdin
-clodhopper serve [--port 4555] [--host H | --tailscale] [--pane-peek [--pane-lines N]] [--enable-merge] # dashboard (read-only unless --enable-merge; default 127.0.0.1)
+clodhopper serve [--port 4555] [--host H | --tailscale] [--pane-peek [--pane-lines N]] [--enable-merge] [--peers H,...] # dashboard (read-only unless --enable-merge; default 127.0.0.1)
 clodhopper prune [--days 14]              # delete events older than N days
 clodhopper end --branch B                  # mark matching live sessions ended (teardown)
 clodhopper block --branch B --on-branch C  # relax B's row until C's session leaves the board or C's PR merges/closes
@@ -189,6 +189,54 @@ any device on your tailnet (subject to your ACLs) but not from the local
 network. Reach it at `http://<this-host's-tailscale-ip>:4555`, or by the host's
 MagicDNS name once that name is listed in `CLODHOPPER_ALLOWED_HOSTS` (otherwise
 it answers `421`).
+
+### Federated overview
+
+With several machines running clodhopper, `serve --peers mini-1,mini-2` (or
+`CLODHOPPER_PEERS`; the flag wins) adds `/overview`: every machine's roster
+merged into one board, each row tagged with its machine and linking to that
+machine's own dashboard. Each entry is a host, or `host:port` for a peer on another port (the default
+is 4555, whatever this server's own `--port` is); a malformed one is a usage
+error. Without peers there is no `/overview` (404) and no link to it.
+
+Routes:
+
+- `/api/roster`: on every hopper, always. This machine's live rows as JSON,
+  behind the Host allowlist only. It always answers as for a viewer who cannot
+  run commands: no pane-foreground text, no block-picker lookups, no paths.
+- `/overview` and `/api/overview` (its poll endpoint): only with peers, and
+  only for loopback or Tailscale peers (`403` otherwise, and for a request with
+  a forwarding header), whatever `--host` binds to.
+
+Deployment:
+
+- Bind each peer to its Tailscale address (`--tailscale`).
+- Each peer must accept the name the aggregator uses for it: that name is the
+  `Host` header it sends, so list it in the peer's `CLODHOPPER_ALLOWED_HOSTS`
+  (the bind address is always accepted).
+- The entry must also be a name your browser can reach, because each row's link
+  is built from it.
+- Listing the aggregator itself in the peer list is harmless: a peer reporting
+  the aggregator's own hostname is skipped, so one shared `CLODHOPPER_PEERS`
+  works on every machine.
+
+The overview is read-only: the aggregator only ever sends `GET /api/roster` to a
+peer and proxies no action, so act from the machine's own dashboard. It does not
+merge the activity tallies, events table or merge queue.
+
+A peer that does not answer is named above the roster, with when it last
+answered, and contributes no rows that round:
+
+- `no answer`: refused, timed out, or unreachable. Connecting gives up after 2s
+  and the whole request after 15s, since a busy peer can take 8-12s to build its
+  board.
+- `HTTP 421`: the peer does not allow the name the aggregator used; add it to
+  that peer's `CLODHOPPER_ALLOWED_HOSTS`.
+- `HTTP 404`: the peer is too old to serve `/api/roster`; upgrade it.
+
+The page loads at once and fills in on its first poll. It then refreshes every
+60s (the **auto-refresh** dropdown changes that; `CLODHOPPER_REFRESH_SECS` does
+not apply here), and pauses while the tab is hidden.
 
 ### Peeking at a live pane
 
@@ -511,6 +559,7 @@ pane's `SIGHUP` usually kills it before cleanup runs.
 | `CLODHOPPER_HOST` | `127.0.0.1` | Dashboard bind address. Set `0.0.0.0` for container/LAN access. |
 | `CLODHOPPER_ALLOW_PUBLIC` | unset | Set to `1` to allow `serve` to bind a public IP (refused by default; the dashboard has no auth or TLS). Also settable per-run with `--allow-public`. |
 | `CLODHOPPER_ALLOWED_HOSTS` | unset | Comma-separated extra `Host:` header values accepted on every route, beyond loopback and the bind host, which are always allowed; any other `Host` gets `421` (the DNS-rebinding defence). Add any other name you browse to: a Tailscale MagicDNS name, or the LAN IP or hostname used to reach a `--host 0.0.0.0` bind, since a wildcard bind address never matches a `Host` header. It widens the accepted `Host:` header, NOT the accepted peer: actions that run commands still require a loopback or Tailscale peer address. |
+| `CLODHOPPER_PEERS` | unset | Comma-separated `host` or `host:port` (default port 4555) of other hoppers whose rosters `serve` merges into `/overview` (see Federated overview); `--peers` overrides it. Empty leaves the overview off. |
 | `CLODHOPPER_WAITING_RETAIN_HOURS` | `720` (30 days) | How long a session with no `SessionEnd` stays on the roster. The default is generous on purpose so a long-idle but still-alive agent (overnight, a weekend, a multi-day pause) stays visible. In practice this window is also bounded by `CLODHOPPER_RETAIN_DAYS` (default 14): pruned events leave the roster regardless, so raise both to keep a session visible beyond two weeks. Reap finished or hard-killed sessions explicitly with `clodhopper end` rather than relying on this timeout. The dashboard's **roster window** dropdown narrows the board per-view (e.g. to the last day) without changing this configured cap. |
 | `CLODHOPPER_STALE_SHELL` | `2h` | A Go duration. A row waiting on a background shell that has run this long, with its main agent silent as long, escalates from "waiting on 1 shell" to an alert, `1 shell · 19h · stuck?`, whose tooltip names the shell's command (e.g. a `gh pr checks --watch` on a check that never finishes). The shell is still counted, never dropped. A shell owned by a still-active subagent never escalates: that subagent is watching it. `0` disables. |
 | `CLODHOPPER_DEBUG` | unset | If set, `ingest` writes errors to stderr. |
@@ -605,6 +654,8 @@ everything else, so no real tmux is ever reached. The suite checks that status
 badges and time cells are never clipped and the page never scrolls sideways at
 1440, 641 and 390px wide, plus the theme toggle, filter strip, type-to-filter box
 and refresh CI button.
+`overview.spec.ts` runs against a third server on `127.0.0.1:9326`: an
+aggregator with `--peers` pointed at a second seeded `serve` on `127.0.0.1:9327`.
 `restart.spec.ts`, `swap.spec.ts`, `merge.spec.ts`, `session.spec.ts`,
 `block.spec.ts`, `ledger.spec.ts` and `filter-panels.spec.ts` run against a
 second server on `127.0.0.1:9325` started with `--enable-merge --pane-peek`,

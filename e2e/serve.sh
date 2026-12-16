@@ -4,15 +4,17 @@
 # DB, no real tmux, no host CLODHOPPER_* config, and no write path unless the
 # second argument is --enable-merge, which also turns on --pane-peek (the
 # restart, swap, merge, session and block specs, which stub every /api/action
-# and /api/pane).
+# and /api/pane). --peers HOST:PORT instead makes it an aggregator over that
+# peer, still loopback-only (overview.spec.ts).
 #
-# usage: serve.sh PORT [--enable-merge]
+# usage: serve.sh PORT [--enable-merge | --peers HOST:PORT]
 set -eu
 
 case "${2-}" in
 '' | --enable-merge) ;;
+--peers) [ -n "${3-}" ] || exit 2 ;;
 *)
-	echo "usage: serve.sh PORT [--enable-merge]" >&2
+	echo "usage: serve.sh PORT [--enable-merge | --peers HOST:PORT]" >&2
 	exit 2
 	;;
 esac
@@ -143,4 +145,7 @@ mkdir -p "$tmp/home/.claude/sessions"
 echo '{"sessionId":"e2e-needs-0000-1111-2222-333333333333","name":"fix-4265-a2 tighten the roster card for overlong session names"}' >"$tmp/home/.claude/sessions/9002.json"
 # Not exec'd, so the EXIT trap outlives serve and removes $tmp.
 # shellcheck disable=SC2086 # ${2-} is empty or exactly --enable-merge (checked above)
-HOME="$tmp/home" "$tmp/clodhopper" serve --host 127.0.0.1 --port "$1" ${2-} ${2:+--pane-peek}
+case "${2-}" in
+--peers) HOME="$tmp/home" "$tmp/clodhopper" serve --host 127.0.0.1 --port "$1" --peers "$3" ;;
+*) HOME="$tmp/home" "$tmp/clodhopper" serve --host 127.0.0.1 --port "$1" ${2-} ${2:+--pane-peek} ;;
+esac

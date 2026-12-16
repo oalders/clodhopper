@@ -546,7 +546,7 @@ func runServe(args []string) int {
 	panePeek := fs.Bool("pane-peek", false, "enable the live tmux pane peek (streams pane content to the dashboard; use only on a trusted network such as your tailnet)")
 	paneLines := fs.Int("pane-lines", paneLinesDefault, "lines shown in a pane peek (1..2000)")
 	enableMerge := fs.Bool("enable-merge", false, "enable PR-action buttons on the roster (merge-pr --squash/--admin/--close, gh pr ready, and session actions such as rebase via /kitchen-sink:git-rebase); writes to your repos — use only on a trusted network. Whatever the server is bound to, the actions that run commands are accepted only from loopback and Tailscale peers")
-	peers := fs.String("peers", "", "comma-separated host:port of other hoppers to merge into /overview (or CLODHOPPER_PEERS); empty disables the overview")
+	peers := fs.String("peers", "", "comma-separated host[:port] of other hoppers (port defaults to 4555) to merge into /overview (or CLODHOPPER_PEERS); empty disables the overview")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -558,7 +558,8 @@ func runServe(args []string) int {
 			peerList = splitPeers(*peers)
 		}
 	})
-	if err := validatePeers(peerList); err != nil {
+	peerList, err := normalizePeers(peerList)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "clodhopper serve:", err)
 		return 2
 	}

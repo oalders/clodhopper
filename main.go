@@ -155,8 +155,8 @@ ENV
   CLODHOPPER_REFRESH_SECS          dashboard live-update poll cadence, 0 = off (default 5)
   CLODHOPPER_WAITING_RETAIN_HOURS  hours a waiting agent stays on the roster (default 720 = 30 days; evict via 'clodhopper end')
   CLODHOPPER_STALE_SHELL           how long a background shell runs, main agent quiet, before its row reads "shell stuck?" (default 2h; 0 = off)
-  CLODHOPPER_ALLOWED_HOSTS         comma-separated extra Host header values accepted by --enable-merge's endpoint (e.g. a Tailscale magicDNS name)
-  CLODHOPPER_PEERS                 comma-separated host:port of other hoppers to merge into /overview (overridden by --peers)
+  CLODHOPPER_ALLOWED_HOSTS         comma-separated extra Host header values accepted on every route (e.g. a Tailscale magicDNS name)
+  CLODHOPPER_PEERS                 comma-separated host[:port] of other hoppers (port defaults to 4555) to merge into /overview (overridden by --peers)
   CLODHOPPER_DEBUG                 write ingest errors to stderr (otherwise silent)
 `)
 }
@@ -222,9 +222,9 @@ func allowedHosts() []string {
 	return out
 }
 
-// defaultPeers reads CLODHOPPER_PEERS (comma-separated host:port) — other
+// defaultPeers reads CLODHOPPER_PEERS (comma-separated host or host:port) — other
 // hoppers whose rosters serve --peers merges into /overview. The --peers flag
-// overrides it. Entries are validated (validatePeers) before the server starts.
+// overrides it. Entries are normalised (normalizePeers) before the server starts.
 func defaultPeers() []string {
 	return splitPeers(os.Getenv("CLODHOPPER_PEERS"))
 }
@@ -240,19 +240,27 @@ func splitPeers(v string) []string {
 	return out
 }
 
-// validatePeers rejects any entry that is not host:port, since the overview
-// builds each peer's URL and Host header from it; a bad one is a startup error.
-func validatePeers(peers []string) error {
+// normalizePeers returns peers as host:port, adding fallbackPort to an entry
+// without one (a peer's port is its own, not this server's --port). The overview
+// builds each peer's URL and Host header from the result; an empty host or a
+// non-numeric or out-of-range port is a startup error.
+func normalizePeers(peers []string) ([]string, error) {
+	out := make([]string, 0, len(peers))
 	for _, p := range peers {
 		host, port, err := net.SplitHostPort(p)
-		if err != nil || host == "" || port == "" {
-			return fmt.Errorf("invalid --peers entry %q: want host:port", p)
+		if err != nil {
+			// No port: a bare name, IPv4 or bracketed IPv6. A bare IPv6 stays ambiguous, so an error.
+			host, port = strings.TrimSuffix(strings.TrimPrefix(p, "["), "]"), strconv.Itoa(fallbackPort)
+			if strings.Contains(host, ":") != strings.HasPrefix(p, "[") {
+				return nil, fmt.Errorf("invalid --peers entry %q: want host or host:port", p)
+			}
 		}
-		if _, err := strconv.Atoi(port); err != nil {
-			return fmt.Errorf("invalid --peers entry %q: port must be numeric", p)
+		if n, err := strconv.Atoi(port); host == "" || err != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("invalid --peers entry %q: want host or host:port", p)
 		}
+		out = append(out, net.JoinHostPort(host, port))
 	}
-	return nil
+	return out, nil
 }
 
 // defaultPort reads CLODHOPPER_PORT or returns the fallback.

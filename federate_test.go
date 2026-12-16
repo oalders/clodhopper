@@ -451,15 +451,35 @@ func TestToWireRowPaneBlockLabel(t *testing.T) {
 	}
 }
 
-func TestValidatePeers(t *testing.T) {
-	for _, ok := range []string{"", "host:4555", "a:1,b:2"} {
-		if err := validatePeers(splitPeers(ok)); err != nil {
-			t.Errorf("validatePeers(%q) = %v, want nil", ok, err)
+func TestNormalizePeers(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                "",
+		"host:4555":       "host:4555",
+		"a:1,b:2":         "a:1,b:2",
+		"mini-1":          "mini-1:4555",
+		"100.64.0.7":      "100.64.0.7:4555",
+		"[fd7a::1]":       "[fd7a::1]:4555",
+		"[fd7a::1]:9":     "[fd7a::1]:9",
+		"a, mini-2:4600,": "a:4555,mini-2:4600",
+	} {
+		got, err := normalizePeers(splitPeers(in))
+		if err != nil || strings.Join(got, ",") != want {
+			t.Errorf("normalizePeers(%q) = %v, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"nohost", "host:", ":4555", "host:port"} {
-		if err := validatePeers(splitPeers(bad)); err == nil {
-			t.Errorf("validatePeers(%q) = nil, want error", bad)
+	for _, bad := range []string{"host:", ":4555", "host:port", "host:0", "host:65536", "::1", "[]"} {
+		if _, err := normalizePeers(splitPeers(bad)); err == nil {
+			t.Errorf("normalizePeers(%q) = nil error, want one", bad)
 		}
+	}
+}
+
+// A session-blocked overview row carries no BlockedOnSession, so its chip is a
+// plain label: a blockjump button would be inert there (no jump handler).
+func TestOverviewBlockedRowHasLabelNotJumpButton(t *testing.T) {
+	local := []Agent{{SessionID: "L1", SourceApp: "a", Branch: "b", Status: statusBlocked, BlockedOn: "fix-1235"}}
+	html := renderOverviewRoster(testAggregator(nil, local).overview("", "", "", 60, time.Now()))
+	if !strings.Contains(html, "fix-1235") || strings.Contains(html, "blockjump") {
+		t.Errorf("want the blocked-on label and no blockjump button:\n%s", html)
 	}
 }
