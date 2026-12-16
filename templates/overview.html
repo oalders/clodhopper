@@ -16,6 +16,16 @@
     }
     td.link, th.link { text-align: center; }
     td.link a { color: var(--text-2); text-decoration: none; font-size: var(--fs-md); }
+    /* The shared .modelchip trails a session name and so carries margin-left: 6px;
+       here it leads its own cell, where that margin only eats the column. */
+    td[data-label="model"] .modelchip { margin-left: 0; }
+    /* The shared table.roster min-width reads --sess-w, which only / sets (inline on
+       its table), so here it is invalid and the table could shrink below its columns.
+       Own sum: the fixed cols in the colgroup (14+28+30+14+15+8+5 = 114ch), --ci-w,
+       and 24ch for "doing", the one col without a width. Keep in step with the colgroup. */
+    @media (min-width: 641px) {
+      table.roster { min-width: calc(138ch + var(--ci-w)); }
+    }
     td.link a:hover { color: var(--brand); }
     .ck-notices { margin: 0 0 12px; display: flex; flex-direction: column; gap: 4px; }
     .ck-notices .notice {
@@ -30,7 +40,13 @@
     @media (max-width: 640px) {
       table.roster td[data-label="machine"] { grid-area: 4 / 3; }
       table.roster td[data-label="model"]   { grid-area: 4 / 4; justify-self: end; }
-      table.roster td.link { grid-area: 5 / 1 / auto / 5; justify-self: end; }
+      table.roster td.link { grid-area: 5 / 1 / auto / 5; justify-self: end; padding: 0; }
+      /* A 44px touch target; the row it sits on is otherwise empty. */
+      td.link a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+      /* Both are auto tracks: a long hostname:port must not widen the card. The chip
+         (title carries the full label) ellipsizes; the model pill stays whole. */
+      table.roster td[data-label="machine"] { max-width: 8rem; overflow: hidden; }
+      .machinechip { display: inline-block; max-width: 100%; vertical-align: bottom; overflow: hidden; text-overflow: ellipsis; }
     }
   </style>
 </head>
@@ -218,7 +234,7 @@
     <div class="ck-tablewrap">
     <table class="roster ci-m{{ ciMarkSlots .Rows }}">
       <colgroup>
-        <col style="width: 14ch"><col style="width: 28ch"><col style="width: 30ch"><col style="width: 14ch"><col style="width: 11ch"><col><col style="width: var(--ci-w)"><col style="width: 8ch"><col style="width: 5ch">
+        <col style="width: 14ch"><col style="width: 28ch"><col style="width: 30ch"><col style="width: 14ch"><col style="width: 15ch"><col><col style="width: var(--ci-w)"><col style="width: 8ch"><col style="width: 5ch">
       </colgroup>
       <thead>
         <tr><th>app</th><th>branch</th><th>status</th><th>machine</th><th>model</th><th>doing</th><th class="ci">CI</th><th>idle</th><th class="link"><span class="ck-sr">board link</span></th></tr>

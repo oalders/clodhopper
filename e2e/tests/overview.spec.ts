@@ -97,3 +97,40 @@ test('a hidden tab stops polling and polls once on return', async ({ page }) => 
   await setHidden(page, false);
   expect(await polls()).toBe(base + 2);
 });
+
+// Layout at the widths the shared stylesheet breaks on. The project's viewport is 1440, so each test sets its own.
+test('the model pill shows its whole label on a desktop table', async ({ page }) => {
+  await page.goto('/overview');
+  const pills = page.locator('table.roster td[data-label="model"] .modelchip');
+  await expect(pills.first()).toBeVisible();
+  const clipped = await pills.evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth || e.parentElement!.scrollWidth > e.parentElement!.clientWidth).map((e) => e.textContent));
+  expect(clipped).toEqual([]);
+});
+
+test('the doing column keeps real width on a medium window and the wrapper scrolls instead', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await page.goto('/overview');
+  await expect(chips(page).first()).toBeVisible();
+  const doing = await page.locator('table.roster td.summary').first().evaluate((e) => e.getBoundingClientRect().width);
+  expect(doing).toBeGreaterThan(150);
+  const wrap = page.locator('.ck-tablewrap');
+  expect(await wrap.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('the phone card does not overflow sideways and keeps a 44px board link', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto('/overview');
+  await expect(chips(page).first()).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const rows = await page.locator('table.roster tbody tr').evaluateAll((trs) =>
+    trs.map((tr) => {
+      const r = tr.getBoundingClientRect();
+      return [...tr.querySelectorAll('td')].filter((td) => td.getBoundingClientRect().right > r.right + 1).length;
+    }),
+  );
+  expect(rows.every((n) => n === 0)).toBe(true);
+  const box = await page.locator('td.link a').first().boundingBox();
+  expect(box!.width).toBeGreaterThanOrEqual(44);
+  expect(box!.height).toBeGreaterThanOrEqual(44);
+});
