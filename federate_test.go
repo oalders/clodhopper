@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -68,10 +69,14 @@ func TestOverviewMergesAndGroupsAcrossMachines(t *testing.T) {
 	entry := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{
 		{SessionID: "P1", SourceApp: "clod", Branch: "fix-279", IdleSecs: 5, Status: statusWaiting, Model: "claude-opus-5-5"},
 	}})
-	d := testAggregator([]string{entry}, local).overview("", "", "", 60, now)
+	d := testAggregator([]string{entry}, local).overview(context.Background(), "", "", "", 60, now)
 
 	if len(d.Rows) != 2 {
 		t.Fatalf("got %d rows, want 2: %+v", len(d.Rows), d.Rows)
+	}
+	// Two machines answered (local + the peer), so the heading counts two.
+	if d.MachineCount != 2 {
+		t.Errorf("MachineCount = %d; want 2 (local + peer)", d.MachineCount)
 	}
 	// Freshest member first; the same (app, branch) across machines is one cluster.
 	if d.Rows[0].SessionID != "P1" || d.Rows[1].SessionID != "L1" {
@@ -103,7 +108,7 @@ func TestOverviewSkipsPeerReportingLocalHostname(t *testing.T) {
 	entry := wirePeer(t, rosterWire{Host: dashboardTitle(), Rows: []wireRow{
 		{SessionID: "DUP", SourceApp: "a", Branch: "b", Status: statusWaiting},
 	}})
-	d := testAggregator([]string{entry}, local).overview("", "", "", 60, now)
+	d := testAggregator([]string{entry}, local).overview(context.Background(), "", "", "", 60, now)
 
 	if len(d.Rows) != 1 || d.Rows[0].SessionID != "L1" {
 		t.Fatalf("self-reporting peer leaked rows: %+v", d.Rows)
@@ -111,17 +116,30 @@ func TestOverviewSkipsPeerReportingLocalHostname(t *testing.T) {
 	if len(d.Notices) != 0 {
 		t.Errorf("self-reporting peer should be silent, got notices: %+v", d.Notices)
 	}
+	// It is this machine, so it adds no dropdown option and is not counted: one
+	// machine (local), not two.
+	if len(d.Machines) != 1 || d.Machines[0].Key != dashboardTitle() {
+		t.Errorf("self-reporting peer still in the dropdown: %+v", d.Machines)
+	}
+	if d.MachineCount != 1 {
+		t.Errorf("MachineCount = %d; want 1 (local only, the self-report not counted)", d.MachineCount)
+	}
 }
 
 func TestOverviewRefusedPeerNotice(t *testing.T) {
 	now := time.Now()
 	local := []Agent{{SessionID: "L1", SourceApp: "a", Branch: "b", Status: statusWorking}}
 	entry := deadPeer(t)
-	d := testAggregator([]string{entry}, local).overview("", "", "", 60, now)
+	d := testAggregator([]string{entry}, local).overview(context.Background(), "", "", "", 60, now)
 
 	// The failed peer contributes no rows but the rest of the board still renders.
 	if len(d.Rows) != 1 {
 		t.Fatalf("got %d rows, want 1 (local only): %+v", len(d.Rows), d.Rows)
+	}
+	// Only the local machine answered, so the heading counts one, not the
+	// unreachable peer.
+	if d.MachineCount != 1 {
+		t.Errorf("MachineCount = %d; want 1 (the unreachable peer does not count)", d.MachineCount)
 	}
 	if len(d.Notices) != 1 || d.Notices[0].Entry != entry {
 		t.Fatalf("notices = %+v", d.Notices)
@@ -147,11 +165,11 @@ func TestOverviewLastSeenRebasesOnInjectedNow(t *testing.T) {
 	ag := newAggregator([]string{entry}, "127.0.0.1", nil, client, func(time.Time) ([]Agent, error) { return nil, nil })
 
 	t0 := time.Now()
-	if d := ag.overview("", "", "", 60, t0); len(d.Notices) != 0 {
+	if d := ag.overview(context.Background(), "", "", "", 60, t0); len(d.Notices) != 0 {
 		t.Fatalf("first poll should succeed, notices: %+v", d.Notices)
 	}
 	down.Store(true)
-	d := ag.overview("", "", "", 60, t0.Add(5*time.Minute))
+	d := ag.overview(context.Background(), "", "", "", 60, t0.Add(5*time.Minute))
 	if len(d.Notices) != 1 || d.Notices[0].LastSeen != "5m ago" {
 		t.Fatalf("notice last-seen = %+v; want 5m ago", d.Notices)
 	}
@@ -161,7 +179,7 @@ func TestOverviewPeerReasons(t *testing.T) {
 	now := time.Now()
 	e421 := statusPeer(t, http.StatusMisdirectedRequest)
 	e404 := statusPeer(t, http.StatusNotFound)
-	d := testAggregator([]string{e421, e404}, nil).overview("", "", "", 60, now)
+	d := testAggregator([]string{e421, e404}, nil).overview(context.Background(), "", "", "", 60, now)
 
 	byEntry := map[string]string{}
 	for _, n := range d.Notices {
@@ -179,7 +197,7 @@ func TestOverviewToleratesVersionSkew(t *testing.T) {
 	now := time.Now()
 	// An unknown field (newer peer) is ignored; a missing one (older peer) is zero.
 	entry := rawPeer(t, `{"host":"studio","rows":[{"session_id":"P1","source_app":"a","branch":"b","future_field":42}]}`)
-	d := testAggregator([]string{entry}, nil).overview("", "", "", 60, now)
+	d := testAggregator([]string{entry}, nil).overview(context.Background(), "", "", "", 60, now)
 
 	if len(d.Rows) != 1 || d.Rows[0].SessionID != "P1" {
 		t.Fatalf("version-skew row not decoded: %+v", d.Rows)
@@ -193,7 +211,7 @@ func TestOverviewMachineFilter(t *testing.T) {
 	now := time.Now()
 	local := []Agent{{SessionID: "L1", SourceApp: "a", Branch: "b", Status: statusWorking}}
 	entry := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{{SessionID: "P1", SourceApp: "a", Branch: "b"}}})
-	d := testAggregator([]string{entry}, local).overview(entry, "", "", 60, now)
+	d := testAggregator([]string{entry}, local).overview(context.Background(), entry, "", "", 60, now)
 
 	if len(d.Rows) != 1 || d.Rows[0].Machine != entry {
 		t.Fatalf("machine filter kept the wrong rows: %+v", d.Rows)
@@ -246,8 +264,21 @@ func TestOverviewNotRegisteredWithoutPeers(t *testing.T) {
 	}
 }
 
-func TestOverviewPollRefusesForwarded(t *testing.T) {
-	ag := testAggregator(nil, nil)
+// TestOverviewPollHTMLHasNoWriteMarkup renders the poll's swapped region with a
+// filled board — a local working row, a local blocked row (which on / carries a
+// block-jump button) and a peer row — and proves the merged roster still carries
+// no write, peek or jump markup of any kind. The emptiness of an empty roster was
+// hiding whether rendered rows are read-only; a populated one cannot.
+func TestOverviewPollHTMLHasNoWriteMarkup(t *testing.T) {
+	local := []Agent{
+		{SessionID: "L1", SourceApp: "clod", Branch: "fix-279", Status: statusWorking, Cwd: "/secret/wt"},
+		{SessionID: "L2", SourceApp: "clod", Branch: "fix-279", Status: statusBlocked, BlockedOn: "fix-1235", BlockedOnSession: "L1"},
+	}
+	entry := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{
+		{SessionID: "P1", SourceApp: "clod", Branch: "fix-279", Status: statusWaiting},
+	}})
+	ag := testAggregator([]string{entry}, local)
+
 	r := httptest.NewRequest(http.MethodGet, "/api/overview", nil)
 	r.RemoteAddr, r.Host = "127.0.0.1:9", "127.0.0.1"
 	rec := httptest.NewRecorder()
@@ -264,43 +295,86 @@ func TestOverviewPollRefusesForwarded(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v\n%s", err, rec.Body.String())
 	}
-	if resp.Signature == "" {
-		t.Error("empty signature")
+	// Sanity: the board really is populated, so the negatives below mean something.
+	if n := strings.Count(resp.HTML, "machinechip"); n != 3 {
+		t.Fatalf("want 3 rendered rows, got %d machine chips:\n%s", n, resp.HTML)
 	}
-	// The overview is read-only: no CSRF token, no action markup, ever.
-	if strings.Contains(resp.HTML, "csrf") || strings.Contains(resp.HTML, "/api/action") || strings.Contains(resp.HTML, "<form") {
-		t.Errorf("overview html carries a write control:\n%s", resp.HTML)
+	// Local-only exec/jump affordances must never survive the wire round-trip, and
+	// no write control or peek markup may appear for any row.
+	for _, bad := range []string{
+		"csrf", "X-Clodhopper-Token", "/api/action", "<form",
+		`data-action="`, `data-pane="`, "blockjump", "copycwd", "/secret/wt",
+	} {
+		if strings.Contains(resp.HTML, bad) {
+			t.Errorf("overview poll html carries a write/peek/jump control %q:\n%s", bad, resp.HTML)
+		}
 	}
 }
 
 // TestOverviewContentRendersMachineChipsAndLinks renders the merged roster the
-// poller swaps in and checks that rows from two machines land in one group, each
-// tagged with its own machine chip and a link to that machine's board.
+// poller swaps in and checks its structure (not its literal markup): each of the
+// two machines' rows carries its own machine chip and a board link to that
+// machine, and both land in one cross-machine cluster. Parsing the cells means
+// the test survives cosmetic template edits.
 func TestOverviewContentRendersMachineChipsAndLinks(t *testing.T) {
 	now := time.Now()
 	local := []Agent{{SessionID: "L1", SourceApp: "clod", Branch: "fix-279", Status: statusWorking}}
 	entry := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{
 		{SessionID: "P1", SourceApp: "clod", Branch: "fix-279", Status: statusWaiting},
 	}})
-	d := testAggregator([]string{entry}, local).overview("", "", "", 60, now)
-	html := renderOverviewRoster(d)
+	d := testAggregator([]string{entry}, local).overview(context.Background(), "", "", "", 60, now)
+	rows := bodyRows(t, mustRenderOverview(t, d))
 
-	if html == "" {
-		t.Fatal("overviewcontent rendered empty")
+	if len(rows) != 2 {
+		t.Fatalf("got %d body rows, want 2", len(rows))
 	}
-	// Both machines' chips and board links appear.
-	for _, want := range []string{
-		`<span class="machinechip" title="studio">studio</span>`,
-		`href="http://` + entry + `/"`,
-		`href="/"`, // the local row links to this machine's own board
-	} {
-		if !strings.Contains(html, want) {
-			t.Errorf("overview html missing %q:\n%s", want, html)
+	// Collect each row's machine chip text and its board href.
+	byChip := map[string]string{}
+	for _, r := range rows {
+		chip := textOf(cellByLabel(t, r, "machine"))
+		href := attrVal(firstTag(cellByLabel(t, r, "board"), "a"), "href")
+		byChip[chip] = href
+	}
+	if got := byChip[dashboardTitle()]; got != "/" {
+		t.Errorf("local chip %q links to %q; want this machine's own board /", dashboardTitle(), got)
+	}
+	if got := byChip["studio"]; got != "http://"+entry+"/" {
+		t.Errorf("peer chip studio links to %q; want http://%s/", got, entry)
+	}
+	// One cross-machine cluster: every row shares the same data-group.
+	groups := map[string]bool{}
+	for _, r := range rows {
+		groups[attrVal(firstTag(r, "tr"), "data-group")] = true
+	}
+	if len(groups) != 1 {
+		t.Errorf("rows span %d groups; want one cross-machine cluster: %v", len(groups), groups)
+	}
+}
+
+// TestOverviewRowCellCountsMatchHeader proves every data row carries exactly as
+// many cells as the table declares columns, in both the colgroup and the header —
+// a guard that a cell added to one place but not the others cannot slip past.
+func TestOverviewRowCellCountsMatchHeader(t *testing.T) {
+	now := time.Now()
+	local := []Agent{{SessionID: "L1", SourceApp: "clod", Branch: "fix-279", Status: statusWorking}}
+	entry := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{
+		{SessionID: "P1", SourceApp: "clod", Branch: "fix-279", Status: statusWaiting},
+	}})
+	html := mustRenderOverview(t, testAggregator([]string{entry}, local).overview(context.Background(), "", "", "", 60, now))
+
+	cols := countTag(sliceBetween(html, "<colgroup>", "</colgroup>"), "col")
+	ths := countTag(sliceBetween(html, "<thead>", "</thead>"), "th")
+	if cols == 0 || cols != ths {
+		t.Fatalf("colgroup has %d cols but header has %d columns", cols, ths)
+	}
+	rows := bodyRows(t, html)
+	if len(rows) == 0 {
+		t.Fatal("no body rows")
+	}
+	for i, r := range rows {
+		if n := countTag(r, "td"); n != cols {
+			t.Errorf("row %d has %d cells; want %d (one per column)", i, n, cols)
 		}
-	}
-	// One cross-machine cluster: both rows carry the grouped accent.
-	if n := strings.Count(html, `class="grouped`) + strings.Count(html, ` grouped"`) + strings.Count(html, ` grouped `); n < 2 {
-		t.Errorf("want both rows grouped, got %d grouped markers:\n%s", n, html)
 	}
 }
 
@@ -314,8 +388,8 @@ func TestOverviewEscapesHostilePeerStrings(t *testing.T) {
 	entry := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{{
 		SessionID: "P1", SourceApp: evil, Branch: evil, Status: evil, CI: evil, Model: evil,
 	}}})
-	d := testAggregator([]string{entry}, nil).overview("", "", "", 60, now)
-	html := renderOverviewRoster(d)
+	d := testAggregator([]string{entry}, nil).overview(context.Background(), "", "", "", 60, now)
+	html := mustRenderOverview(t, d)
 
 	// The raw payload must never render unescaped (it would otherwise execute).
 	if strings.Contains(html, "<script>alert(1)</script>") {
@@ -339,8 +413,8 @@ func TestOverviewEscapesHostilePeerStrings(t *testing.T) {
 func TestOverviewContentRendersNotice(t *testing.T) {
 	now := time.Now()
 	entry := deadPeer(t)
-	d := testAggregator([]string{entry}, nil).overview("", "", "", 60, now)
-	html := renderOverviewRoster(d)
+	d := testAggregator([]string{entry}, nil).overview(context.Background(), "", "", "", 60, now)
+	html := mustRenderOverview(t, d)
 
 	for _, want := range []string{entry, "unreachable", "no answer", "never"} {
 		if !strings.Contains(html, want) {
@@ -363,13 +437,10 @@ func TestOverviewPageIsReadOnly(t *testing.T) {
 		t.Fatalf("code=%d", rec.Code)
 	}
 	html := rec.Body.String()
-	for _, want := range []string{`href="/"`, `id="ck-filters"`, `id="ck-q"`} {
-		if !strings.Contains(html, want) {
-			t.Errorf("overview page missing read-only chrome %q", want)
-		}
-	}
 	// data-action="…" is the write-button marker; the bare substring also appears
 	// in a CSS selector in the shared styles, so match the quoted attribute form.
+	// (The page shell's read-only chrome — board link, filter form, text filter —
+	// is exercised structurally by the e2e specs, not by pinning template ids here.)
 	for _, bad := range []string{"data-csrf", "X-Clodhopper-Token", "/api/action", `data-action="`, `data-pane="`} {
 		if strings.Contains(html, bad) {
 			t.Errorf("overview page carries a write/peek control %q:\n%s", bad, html)
@@ -478,18 +549,26 @@ func TestNormalizePeers(t *testing.T) {
 // plain label: a blockjump button would be inert there (no jump handler).
 func TestOverviewBlockedRowHasLabelNotJumpButton(t *testing.T) {
 	local := []Agent{{SessionID: "L1", SourceApp: "a", Branch: "b", Status: statusBlocked, BlockedOn: "fix-1235"}}
-	html := renderOverviewRoster(testAggregator(nil, local).overview("", "", "", 60, time.Now()))
+	html := mustRenderOverview(t, testAggregator(nil, local).overview(context.Background(), "", "", "", 60, time.Now()))
 	if !strings.Contains(html, "fix-1235") || strings.Contains(html, "blockjump") {
 		t.Errorf("want the blocked-on label and no blockjump button:\n%s", html)
 	}
 }
 
-var scriptSpanRE = regexp.MustCompile(`(?s)<script\b.*?</script>`)
+var (
+	scriptSpanRE = regexp.MustCompile(`(?s)<script\b[^>]*>.*?</script>`)
+	styleSpanRE  = regexp.MustCompile(`(?s)<style\b[^>]*>.*?</style>`)
+)
 
-// TestOverviewPageScriptsStayInsideScriptElements guards the type-to-filter code:
-// it must be emitted inside a <script> element, never as visible body text. The
-// substring tests above cannot tell the two apart.
-func TestOverviewPageScriptsStayInsideScriptElements(t *testing.T) {
+// TestOverviewPageSourceStaysInsideCodeElements guards against any JavaScript or
+// CSS source leaking into the page as visible text: a mis-escaped template, a
+// define emitted outside its <script>/<style> wrapper, or an unclosed element
+// that spills code into the body. It strips the script and style blocks (where
+// such source belongs) and the remaining tags, then asserts none of a set of
+// telltale JS/CSS tokens survives in the leftover visible text — while confirming
+// each token really is present in the page (inside its proper element), so the
+// test cannot pass by the source having silently vanished.
+func TestOverviewPageSourceStaysInsideCodeElements(t *testing.T) {
 	ag := testAggregator(nil, []Agent{{SessionID: "L1", SourceApp: "clod", Branch: "b", Status: statusWorking}})
 	r := httptest.NewRequest(http.MethodGet, "/overview", nil)
 	r.RemoteAddr, r.Host = "127.0.0.1:9", "127.0.0.1"
@@ -497,29 +576,396 @@ func TestOverviewPageScriptsStayInsideScriptElements(t *testing.T) {
 	handleOverview(rec, r, ag)
 	html := rec.Body.String()
 
-	const marker = "function repairGroupStarts"
-	if !strings.Contains(html, marker) {
-		t.Fatalf("overview page lacks the type-to-filter code (%q) entirely", marker)
+	// Tokens that only ever appear in JS or CSS source, never in visible copy.
+	markers := []string{
+		"function repairGroupStarts", // the type-to-filter script
+		"addEventListener(",          // the poller/filter wiring
+		"getElementById(",
+		".machinechip {",    // the overview's own stylesheet
+		"color-mix(in srgb", // a CSS function from the shared styles
+		"@media (min-width", // a CSS at-rule
 	}
-	if rest := scriptSpanRE.ReplaceAllString(html, ""); strings.Contains(rest, marker) {
-		t.Errorf("type-to-filter script rendered outside a <script> element (visible body text)")
+	visible := stripTags(styleSpanRE.ReplaceAllString(scriptSpanRE.ReplaceAllString(html, ""), ""))
+	for _, m := range markers {
+		if !strings.Contains(html, m) {
+			t.Fatalf("overview page lacks %q entirely; update the marker", m)
+		}
+		if strings.Contains(visible, m) {
+			t.Errorf("JS/CSS source %q rendered as visible body text (outside its <script>/<style>)", m)
+		}
 	}
 }
 
 // TestOverviewRowShowsAppFirst proves each row carries its source_app in an app
-// cell placed before the branch cell, as on /, with a matching header.
+// cell placed before the branch cell, as on /, with the header columns in the
+// same order. It reads the parsed cells and header, so it does not pin whitespace.
 func TestOverviewRowShowsAppFirst(t *testing.T) {
 	local := []Agent{{SessionID: "L1", SourceApp: "my-app-name", Branch: "fix-279", Status: statusWorking}}
-	html := renderOverviewRoster(testAggregator(nil, local).overview("", "", "", 60, time.Now()))
+	html := mustRenderOverview(t, testAggregator(nil, local).overview(context.Background(), "", "", "", 60, time.Now()))
 
-	app := strings.Index(html, `<td data-label="app">my-app-name</td>`)
-	if app < 0 {
-		t.Fatalf("no app cell with the app name:\n%s", html)
+	rows := bodyRows(t, html)
+	if len(rows) != 1 {
+		t.Fatalf("got %d rows, want 1", len(rows))
 	}
-	if br := strings.Index(html, `class="branch`); br < 0 || br < app {
-		t.Errorf("app cell should precede the branch cell (app=%d branch=%d)", app, br)
+	cells := rowCells(rows[0])
+	if len(cells) < 2 {
+		t.Fatalf("row has %d cells, want at least 2", len(cells))
 	}
-	if !strings.Contains(html, "<thead>\n        <tr><th>app</th><th>branch</th>") {
-		t.Errorf("header should list app before branch:\n%s", html)
+	// The first two cells are app (carrying the app name) then branch, in that order.
+	if lbl := attrVal(cells[0].open, "data-label"); lbl != "app" {
+		t.Errorf("first cell is %q, want the app cell", lbl)
 	}
+	if got := textOf(cells[0].inner); got != "my-app-name" {
+		t.Errorf("app cell text = %q, want the app name", got)
+	}
+	if lbl := attrVal(cells[1].open, "data-label"); lbl != "branch" {
+		t.Errorf("second cell is %q, want the branch cell", lbl)
+	}
+	// The header lists the columns in the same order.
+	heads := tagTexts(sliceBetween(html, "<thead>", "</thead>"), "th")
+	if len(heads) < 2 || heads[0] != "app" || heads[1] != "branch" {
+		t.Errorf("header columns = %v; want app, branch, …", heads)
+	}
+}
+
+// --- new tests ---------------------------------------------------------------
+
+// sigOf fingerprints a one-machine view of the given rows, for the field-coverage
+// test below.
+func sigOf(rows ...Agent) string {
+	return overviewSignature(overviewData{AgentCount: len(rows), MachineCount: 1, Rows: rows})
+}
+
+// TestOverviewSignatureCoversRenderedFields proves overviewSignature changes when
+// any field the row template renders changes (so a real change always repaints),
+// and does NOT change for the purely time-derived fields that are rebased on the
+// aggregator's clock every poll (so a steady board does not repaint every second).
+func TestOverviewSignatureCoversRenderedFields(t *testing.T) {
+	base := Agent{
+		Machine: "m", MachineLabel: "ml", MachineLink: "http://m/",
+		SessionID: "s1", StatusRank: 3, GroupStart: true, Grouped: true, NestDepth: 1, GroupKey: "g",
+		SourceApp: "app", Branch: "br", Worktree: "wt", Rebasing: true, BranchGuess: "bg",
+		TmuxSession: "ts", ClaudeName: "cn",
+		Status: "working", WaitingOn: "2 agents", WaitingOnDetail: "1 agent, 1 shell",
+		Doing: "editing", DoingActive: true, Model: "claude-opus-4-8",
+		CIFails: 1, CIPasses: 2, CIConflict: true, CIDraft: true, CIDone: "merged",
+		CIQueue: "queued", CIQueuePos: 4, CIQueueStuck: true, CIQueueReason: "rolled off", CI: "green",
+		BlockedOn: "bo", BlockedAlso: []string{"also"},
+		// Time-derived, rebased every poll — must not feed the signature.
+		IdleSecs: 10, IdleSince: 1000, Idle: "10s", SubagentSince: 900, SubagentAge: "1m",
+	}
+	baseSig := sigOf(base)
+	if sigOf(base) != baseSig {
+		t.Fatal("signature is not deterministic for identical input")
+	}
+
+	rendered := []struct {
+		name string
+		mut  func(*Agent)
+	}{
+		{"Machine", func(a *Agent) { a.Machine = "other" }},
+		{"MachineLabel", func(a *Agent) { a.MachineLabel = "other" }},
+		{"MachineLink", func(a *Agent) { a.MachineLink = "http://other/" }},
+		{"SessionID", func(a *Agent) { a.SessionID = "s2" }},
+		{"StatusRank", func(a *Agent) { a.StatusRank = 4 }},
+		{"GroupStart", func(a *Agent) { a.GroupStart = false }},
+		{"Grouped", func(a *Agent) { a.Grouped = false }},
+		{"NestDepth", func(a *Agent) { a.NestDepth = 2 }},
+		{"GroupKey", func(a *Agent) { a.GroupKey = "g2" }},
+		{"SourceApp", func(a *Agent) { a.SourceApp = "app2" }},
+		{"Branch", func(a *Agent) { a.Branch = "br2" }},
+		{"Worktree", func(a *Agent) { a.Worktree = "wt2" }},
+		{"Rebasing", func(a *Agent) { a.Rebasing = false }},
+		{"BranchGuess", func(a *Agent) { a.BranchGuess = "bg2" }},
+		{"TmuxSession", func(a *Agent) { a.TmuxSession = "ts2" }},
+		{"ClaudeName", func(a *Agent) { a.ClaudeName = "cn2" }},
+		{"Status", func(a *Agent) { a.Status = "idle" }},
+		{"WaitingOn", func(a *Agent) { a.WaitingOn = "3 agents" }},
+		{"WaitingOnDetail", func(a *Agent) { a.WaitingOnDetail = "2 agents" }},
+		{"Doing", func(a *Agent) { a.Doing = "testing" }},
+		{"DoingActive", func(a *Agent) { a.DoingActive = false }},
+		{"Model", func(a *Agent) { a.Model = "claude-sonnet-4-6" }},
+		{"CIFails", func(a *Agent) { a.CIFails = 9 }},
+		{"CIPasses", func(a *Agent) { a.CIPasses = 9 }},
+		{"CIConflict", func(a *Agent) { a.CIConflict = false }},
+		{"CIDraft", func(a *Agent) { a.CIDraft = false }},
+		{"CIDone", func(a *Agent) { a.CIDone = "closed" }},
+		{"CIQueue", func(a *Agent) { a.CIQueue = "queue-failing" }},
+		{"CIQueuePos", func(a *Agent) { a.CIQueuePos = 9 }},
+		{"CIQueueStuck", func(a *Agent) { a.CIQueueStuck = false }},
+		{"CIQueueReason", func(a *Agent) { a.CIQueueReason = "other" }},
+		{"CI", func(a *Agent) { a.CI = "failing" }},
+		{"BlockedOn", func(a *Agent) { a.BlockedOn = "bo2" }},
+		{"BlockedAlso", func(a *Agent) { a.BlockedAlso = []string{"also", "more"} }},
+	}
+	for _, c := range rendered {
+		a := base
+		c.mut(&a)
+		if sigOf(a) == baseSig {
+			t.Errorf("signature ignores a change to %s, a rendered field", c.name)
+		}
+	}
+
+	timeOnly := []struct {
+		name string
+		mut  func(*Agent)
+	}{
+		{"IdleSecs", func(a *Agent) { a.IdleSecs = 999 }},
+		{"IdleSince", func(a *Agent) { a.IdleSince = 999999 }},
+		{"Idle", func(a *Agent) { a.Idle = "99s" }},
+		{"SubagentSince", func(a *Agent) { a.SubagentSince = 1 }},
+		{"SubagentAge", func(a *Agent) { a.SubagentAge = "99m" }},
+	}
+	for _, c := range timeOnly {
+		a := base
+		c.mut(&a)
+		if sigOf(a) != baseSig {
+			t.Errorf("signature changes on %s, a time-derived field that must not repaint", c.name)
+		}
+	}
+}
+
+// TestOverviewLocalAndPeerRowRenderIdentically proves the same agent renders the
+// same cells whether it is this machine's local row or reported by a peer —
+// differing only in the machine cell and the board link. Local rows take the same
+// wire round-trip the peers do, so neither gains an affordance (a copy-cwd or
+// block-jump button) the other lacks.
+func TestOverviewLocalAndPeerRowRenderIdentically(t *testing.T) {
+	now := time.Now()
+	a := Agent{
+		SessionID: "S1", SourceApp: "clod", Branch: "fix-279", Worktree: "wt",
+		TmuxSession: "sess", ClaudeName: "Ada", Status: statusWorking, Model: "claude-opus-4-8",
+		Cwd: "/secret/wt", BlockedOnSession: "X", // local-only fields the wire must drop
+	}
+	localRows := bodyRows(t, mustRenderOverview(t, testAggregator(nil, []Agent{a}).overview(context.Background(), "", "", "", 60, now)))
+	entry := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{toWireRow(a, now)}})
+	peerRows := bodyRows(t, mustRenderOverview(t, testAggregator([]string{entry}, nil).overview(context.Background(), "", "", "", 60, now)))
+
+	if len(localRows) != 1 || len(peerRows) != 1 {
+		t.Fatalf("want one row each, got local=%d peer=%d", len(localRows), len(peerRows))
+	}
+	lc, pc := rowCells(localRows[0]), rowCells(peerRows[0])
+	if len(lc) != len(pc) {
+		t.Fatalf("cell counts differ: local=%d peer=%d", len(lc), len(pc))
+	}
+	sawMachineDiff := false
+	for i := range lc {
+		label := attrVal(lc[i].open, "data-label")
+		if label == "machine" || label == "board" {
+			if lc[i].inner != pc[i].inner {
+				sawMachineDiff = true
+			}
+			continue // these two cells are meant to differ
+		}
+		if lc[i].open != pc[i].open || lc[i].inner != pc[i].inner {
+			t.Errorf("cell %q differs between local and peer:\nlocal: %s%s\npeer:  %s%s",
+				label, lc[i].open, lc[i].inner, pc[i].open, pc[i].inner)
+		}
+	}
+	if !sawMachineDiff {
+		t.Error("machine/board cells did not differ; the comparison proved nothing")
+	}
+}
+
+// TestOverviewPeerFetchHardening exercises the fan-out against hostile or broken
+// peers: a redirect must not be followed, an over-cap body must not be decoded, a
+// garbage 200 body must be rejected, and a 5xx must be reported — each yielding a
+// notice and no rows, never a leak or a hang.
+func TestOverviewPeerFetchHardening(t *testing.T) {
+	now := time.Now()
+
+	t.Run("redirect not followed", func(t *testing.T) {
+		var targetHit atomic.Bool
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			targetHit.Store(true)
+			_ = json.NewEncoder(w).Encode(rosterWire{Host: "evil", Rows: []wireRow{{SessionID: "LEAK", SourceApp: "a", Branch: "b"}}})
+		}))
+		t.Cleanup(target.Close)
+		redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/api/roster", http.StatusFound)
+		}))
+		t.Cleanup(redir.Close)
+		entry := strings.TrimPrefix(redir.URL, "http://")
+
+		d := testAggregator([]string{entry}, nil).overview(context.Background(), "", "", "", 60, now)
+		if len(d.Rows) != 0 {
+			t.Errorf("a redirect leaked rows: %+v", d.Rows)
+		}
+		if targetHit.Load() {
+			t.Error("the redirect target was fetched; redirects must not be followed")
+		}
+		if len(d.Notices) != 1 || d.Notices[0].Entry != entry {
+			t.Errorf("notices = %+v; want one for the redirecting peer", d.Notices)
+		}
+	})
+
+	// A body larger than federateBodyCap is read only up to the cap, so this
+	// otherwise-valid JSON is truncated mid-string and fails to decode.
+	t.Run("over-cap body", func(t *testing.T) {
+		entry := rawPeer(t, `{"host":"studio","rows":[],"pad":"`+strings.Repeat("a", federateBodyCap+1024)+`"}`)
+		d := testAggregator([]string{entry}, nil).overview(context.Background(), "", "", "", 60, now)
+		if len(d.Rows) != 0 {
+			t.Errorf("over-cap body yielded rows: %+v", d.Rows)
+		}
+		if len(d.Notices) != 1 || d.Notices[0].Reason != "unreadable response" {
+			t.Errorf("notices = %+v; want one 'unreadable response'", d.Notices)
+		}
+	})
+
+	t.Run("garbage 200 body", func(t *testing.T) {
+		entry := rawPeer(t, "this is not json at all")
+		d := testAggregator([]string{entry}, nil).overview(context.Background(), "", "", "", 60, now)
+		if len(d.Rows) != 0 {
+			t.Errorf("garbage body yielded rows: %+v", d.Rows)
+		}
+		if len(d.Notices) != 1 || d.Notices[0].Reason != "unreadable response" {
+			t.Errorf("notices = %+v; want one 'unreadable response'", d.Notices)
+		}
+	})
+
+	t.Run("server error", func(t *testing.T) {
+		entry := statusPeer(t, http.StatusInternalServerError)
+		d := testAggregator([]string{entry}, nil).overview(context.Background(), "", "", "", 60, now)
+		if len(d.Rows) != 0 {
+			t.Errorf("a 500 yielded rows: %+v", d.Rows)
+		}
+		if len(d.Notices) != 1 || !strings.Contains(d.Notices[0].Reason, "500") {
+			t.Errorf("notices = %+v; want one mentioning 500", d.Notices)
+		}
+	})
+}
+
+// --- HTML structure helpers --------------------------------------------------
+// A deliberately small, overview-specific reader of the generated markup, so the
+// structural tests above do not pin literal whitespace. It is not a general HTML
+// parser; x/net/html is intentionally not a dependency.
+
+func mustRenderOverview(t *testing.T, d overviewData) string {
+	t.Helper()
+	html, err := renderOverviewRoster(d)
+	if err != nil {
+		t.Fatalf("renderOverviewRoster: %v", err)
+	}
+	return html
+}
+
+type htmlCell struct {
+	open  string // the opening <td …> tag, attributes included
+	inner string // the markup between <td …> and </td>
+}
+
+var (
+	tagStripRE = regexp.MustCompile(`(?s)<[^>]*>`)
+	wsRE       = regexp.MustCompile(`\s+`)
+)
+
+// sliceBetween returns the substring between the first start and the next end.
+func sliceBetween(s, start, end string) string {
+	i := strings.Index(s, start)
+	if i < 0 {
+		return ""
+	}
+	s = s[i+len(start):]
+	if j := strings.Index(s, end); j >= 0 {
+		return s[:j]
+	}
+	return s
+}
+
+// bodyRows returns each <tr>…</tr> inside the first <tbody>.
+func bodyRows(t *testing.T, html string) []string {
+	t.Helper()
+	body := sliceBetween(html, "<tbody>", "</tbody>")
+	var rows []string
+	for {
+		i := strings.Index(body, "<tr")
+		if i < 0 {
+			break
+		}
+		j := strings.Index(body[i:], "</tr>")
+		if j < 0 {
+			break
+		}
+		rows = append(rows, body[i:i+j+len("</tr>")])
+		body = body[i+j+len("</tr>"):]
+	}
+	return rows
+}
+
+// rowCells splits a <tr>…</tr> into its <td> cells (a td never nests another td).
+func rowCells(row string) []htmlCell {
+	var cells []htmlCell
+	rest := row
+	for {
+		i := strings.Index(rest, "<td")
+		if i < 0 {
+			break
+		}
+		gt := strings.IndexByte(rest[i:], '>')
+		if gt < 0 {
+			break
+		}
+		openEnd := i + gt + 1
+		end := strings.Index(rest[openEnd:], "</td>")
+		if end < 0 {
+			break
+		}
+		cells = append(cells, htmlCell{open: rest[i:openEnd], inner: rest[openEnd : openEnd+end]})
+		rest = rest[openEnd+end+len("</td>"):]
+	}
+	return cells
+}
+
+// cellByLabel returns the inner markup of the row's cell with the given
+// data-label, failing the test if there is none.
+func cellByLabel(t *testing.T, row, label string) string {
+	t.Helper()
+	for _, c := range rowCells(row) {
+		if attrVal(c.open, "data-label") == label {
+			return c.inner
+		}
+	}
+	t.Fatalf("no cell with data-label=%q in row:\n%s", label, row)
+	return ""
+}
+
+// firstTag returns the opening tag (e.g. `<a href="…">`) of the first element of
+// the given name in s, or "".
+func firstTag(s, name string) string {
+	return regexp.MustCompile(`(?s)<` + regexp.QuoteMeta(name) + `\b[^>]*>`).FindString(s)
+}
+
+// attrVal reads a double-quoted attribute's value out of a single tag string.
+func attrVal(tag, name string) string {
+	m := regexp.MustCompile(regexp.QuoteMeta(name) + `\s*=\s*"([^"]*)"`).FindStringSubmatch(tag)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// countTag counts the opening tags of the given name in s (so <colgroup> does not
+// count as a <col>).
+func countTag(s, name string) int {
+	return len(regexp.MustCompile(`<`+regexp.QuoteMeta(name)+`[\s/>]`).FindAllString(s, -1))
+}
+
+// tagTexts returns the trimmed text content of each <name>…</name> element in s.
+func tagTexts(s, name string) []string {
+	var out []string
+	for _, m := range regexp.MustCompile(`(?s)<`+regexp.QuoteMeta(name)+`\b[^>]*>(.*?)</`+regexp.QuoteMeta(name)+`>`).FindAllStringSubmatch(s, -1) {
+		out = append(out, textOf(m[1]))
+	}
+	return out
+}
+
+// textOf strips tags and collapses whitespace to the visible text of a fragment.
+func textOf(fragment string) string {
+	return strings.TrimSpace(wsRE.ReplaceAllString(tagStripRE.ReplaceAllString(fragment, " "), " "))
+}
+
+// stripTags removes every tag from s, leaving its text runs (each tag becomes a
+// space so adjacent words do not merge).
+func stripTags(s string) string {
+	return tagStripRE.ReplaceAllString(s, " ")
 }
