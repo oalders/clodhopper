@@ -34,6 +34,10 @@
       background: color-mix(in srgb, var(--pending) 12%, transparent);
     }
     .ck-empty { color: var(--text-2); font-size: var(--fs-sm); margin: 0; }
+    /* The Claude session name, trailing the branch. Plain text: no copy affordance. */
+    .claudename { margin-left: 6px; color: var(--text-2); font-size: var(--fs-xs); }
+    /* "last check failed" appended to the meta line when a poll fails; cleared on the next good one. */
+    .ck-meta .ck-pollfail { color: var(--pending); }
     /* The shared phone card grid places status/idle/ci/branch/doing on rows 1-3 and
        app on row 4 (cols 1-2); these three cells exist only here and would
        otherwise auto-place into whatever gap is left. */
@@ -169,13 +173,32 @@
       try { if (window.__ckQFilter) window.__ckQFilter(); } catch (e) {}
     }
 
+    // Mark the meta line (which lives inside the swapped region) when a poll
+    // fails, so the stale rows below it do not look live. A good poll clears it,
+    // swap or no swap, so the state never sticks past a recovered poll.
+    function markPollFailed(failed) {
+      var meta = content.querySelector('.ck-meta');
+      if (!meta) return;
+      var warn = meta.querySelector('.ck-pollfail');
+      if (failed) {
+        if (!warn) {
+          warn = document.createElement('span');
+          warn.className = 'ck-pollfail';
+          warn.textContent = ' · last check failed';
+          meta.appendChild(warn);
+        }
+      } else if (warn) {
+        warn.remove();
+      }
+    }
+
     function poll() {
       if (inFlight || document.hidden) return;
       inFlight = true;
       fetch('/api/overview' + location.search, { headers: { 'Accept': 'application/json' } })
-        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (r) { if (!r.ok) throw new Error('poll status ' + r.status); return r.json(); })
         .then(function (d) {
-          if (!d) return;
+          markPollFailed(false); // a good answer clears any prior failure marker
           fillSelect('source_app', d.sources);
           fillSelect('branch', d.branches);
           if (d.signature !== sig) {
@@ -186,7 +209,7 @@
             applyFilter(); // re-hide rows the text filter excludes, post-swap
           }
         })
-        .catch(function () {})
+        .catch(function () { markPollFailed(true); }) // keep the stale rows, flag the meta line
         .then(function () { inFlight = false; });
     }
 
@@ -226,7 +249,7 @@
 
     {{ if .Notices }}
     <div class="ck-notices">
-      {{ range .Notices }}<div class="notice">⚠ {{ .Entry }} unreachable ({{ .Reason }}), last seen {{ .LastSeen }}</div>{{ end }}
+      {{ range .Notices }}<div class="notice">⚠ {{ if .Local }}{{ .Entry }}: {{ .Reason }}{{ else }}{{ .Entry }} unreachable ({{ .Reason }}), last seen {{ .LastSeen }}{{ end }}</div>{{ end }}
     </div>
     {{ end }}
 
@@ -243,7 +266,7 @@
         {{ range .Rows }}
         <tr data-group="{{ .GroupKey }}"{{ if .SessionID }} id="row-{{ .SessionID }}"{{ end }}{{ with rowClass . }} class="{{ . }}"{{ end }}>
           <td data-label="app">{{ .SourceApp }}</td>
-          {{ template "branchcellroster" . }}
+          {{ template "branchcelloverview" . }}
           {{ template "statuscell" (blockChip . false) }}
           <td data-label="machine"><span class="machinechip" title="{{ .MachineLabel }}">{{ .MachineLabel }}</span></td>
           <td data-label="model">{{ if .ModelLabel }}{{ template "modelchip" . }}{{ else }}<span aria-hidden="true">—</span>{{ end }}</td>
@@ -256,8 +279,18 @@
       </tbody>
     </table>
     </div>
+    {{ else if .Loading }}
+    <p class="ck-empty">loading…</p>
     {{ else }}
     <p class="ck-empty">No agents on any machine.</p>
     {{ end }}
   </section>
 {{ end }}
+
+{{/* branchcelloverview is the overview's branch cell. It shows the same branch,
+     worktree and branch-guess as branchcellroster, but never the Cwd
+     click-to-copy button or the Claude-name copy affordance: the overview ships
+     no clipboard handler, so those would be inert. Local rows take the wire
+     round-trip (see overview()), so they reach this with no Cwd either; both
+     kinds of row render identically here. The Claude name shows as plain text. */}}
+{{ define "branchcelloverview" }}<td class="branch" data-label="branch">{{ template "branchinnerroster" . }}{{ if .Grouped }}<span class="ck-sr"> (cluster)</span>{{ end }}{{ if .TmuxSession }}<span class="tmuxname"><span class="ck-sr">session </span>{{ .TmuxSession }}</span>{{ end }}{{ with .ClaudeName }}<span class="claudename" title="{{ . }}">{{ . }}</span>{{ end }}</td>{{ end }}

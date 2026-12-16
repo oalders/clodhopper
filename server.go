@@ -620,7 +620,7 @@ func runServe(args []string) int {
 	var ag *aggregator
 	if len(peerList) > 0 {
 		ag = newAggregator(peerList, *host, act.allowedHosts, newFederateClient(), func(now time.Time) ([]Agent, error) {
-			rb, err := buildRoster(db, ci, peek, act, false, time.Duration(waitingRetainHours())*time.Hour, now)
+			rb, err := buildRoster(db, ci, peek, act, false, false, time.Duration(waitingRetainHours())*time.Hour, now)
 			return rb.agents, err
 		})
 	}
@@ -1266,7 +1266,7 @@ type rosterBuild struct {
 // block-picker lookups (gh pr list, ps) and labels a pane block with its
 // foreground command. /api/roster and the overview always pass false, so they
 // expose no more than the dashboard shows a non-exec viewer. now is injected.
-func buildRoster(db *sql.DB, ci *cwdCache[ciResult], peek *peekConfig, act *actionConfig, execOK bool, waitingCap time.Duration, now time.Time) (rosterBuild, error) {
+func buildRoster(db *sql.DB, ci *cwdCache[ciResult], peek *peekConfig, act *actionConfig, execOK, peekRepos bool, waitingCap time.Duration, now time.Time) (rosterBuild, error) {
 	agents, err := agentRoster(db, waitingCap, staleShell(), now)
 	if err != nil {
 		return rosterBuild{}, fmt.Errorf("roster: %w", err)
@@ -1326,7 +1326,11 @@ func buildRoster(db *sql.DB, ci *cwdCache[ciResult], peek *peekConfig, act *acti
 	if peek.enabled {
 		for i := range agents {
 			agents[i].LiveTmux = agents[i].TmuxPane != "" && peek.cache.live(agents[i].TmuxPane, now)
-			if agents[i].LiveTmux {
+			// The GitHub owner/repo lookup execs `git remote get-url` per live pane
+			// and only feeds the peek footer's "PR #N" link, which /api/roster's wire
+			// never carries. Skip it when the caller does not render that (peekRepos
+			// false: the /api/roster and overview-local paths).
+			if agents[i].LiveTmux && peekRepos {
 				agents[i].Repo = peek.repos.get(agents[i].Cwd, now)
 			}
 		}
@@ -1390,7 +1394,7 @@ func buildDashboardData(r *http.Request, db *sql.DB, ci *cwdCache[ciResult], pee
 	}
 	// Only an exec peer's render may run gh pr list (the chip's tooltip, the picker's options).
 	execOK := act.enabled && peerOK(r, act.bindHost, act.allowedHosts)
-	rb, err := buildRoster(db, ci, peek, act, execOK, waitingCap, now)
+	rb, err := buildRoster(db, ci, peek, act, execOK, true, waitingCap, now)
 	if err != nil {
 		return dashboardData{}, err
 	}

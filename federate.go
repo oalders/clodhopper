@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -144,12 +145,13 @@ func (wr wireRow) toAgent(entry, label string, now time.Time) Agent {
 // handleRoster serves this machine's board as JSON for an aggregator. It builds
 // rows the way / does for a peer that FAILS the exec gate (buildRoster with
 // execOK false), whoever is asking and whatever --enable-merge says: no
-// block-picker lookups, no foreground-command text. Host allowlist only (via
-// newServeMux); no CSRF token, no peer gate.
+// block-picker lookups, no foreground-command text. peekRepos is false too: the
+// wire carries no Repo, so the git remote lookup would be wasted. Host allowlist
+// only (via newServeMux); no CSRF token, no peer gate.
 func handleRoster(w http.ResponseWriter, _ *http.Request, db *sql.DB, ci *cwdCache[ciResult], peek *peekConfig, act *actionConfig) {
 	now := time.Now()
 	waitCap := time.Duration(waitingRetainHours()) * time.Hour
-	rb, err := buildRoster(db, ci, peek, act, false, waitCap, now)
+	rb, err := buildRoster(db, ci, peek, act, false, false, waitCap, now)
 	if err != nil {
 		http.Error(w, "roster error", http.StatusInternalServerError)
 		return
@@ -162,13 +164,17 @@ func handleRoster(w http.ResponseWriter, _ *http.Request, db *sql.DB, ci *cwdCac
 	_ = json.NewEncoder(w).Encode(wire)
 }
 
-// peerNotice names an unreachable peer in the overview: the configured entry,
-// the reason (built from the status code or error class, never the peer's body)
-// and how long ago it last answered ("never" before its first success).
+// peerNotice names a machine whose rows are missing from the overview. For a
+// peer (Local false) that is an unreachable one: the configured entry, the
+// reason (built from the status code or a coarse transport/decode error class,
+// never the peer's body) and how long ago it last answered ("never" before its
+// first success). For the local machine (Local true) it is a failed local
+// roster build: Entry is this hostname, Reason says so, and LastSeen is unused.
 type peerNotice struct {
 	Entry    string
 	Reason   string
 	LastSeen string
+	Local    bool // this machine's own roster failed to build, not an unreachable peer
 }
 
 // peerMemo is the aggregator's per-peer memory of its last successful fetch.
@@ -193,15 +199,15 @@ type overviewData struct {
 	Sources        []string        // source_app option list, from the merged rows
 	Branches       []string        // branch option list
 	AgentCount     int             // rows shown after filtering
-	MachineCount   int             // machines in the federation (len(Machines))
+	MachineCount   int             // machines that contributed to this view: local (if it built) plus peers that answered
 	FilterMachine  string
 	FilterSource   string
 	FilterBranch   string
 	RefreshSecs    int
 	RefreshOptions []refreshOption
 	Signature      string
-	Host           string    // dashboardTitle(), for the browser-tab <title>
-	Now            time.Time // render time
+	Host           string // dashboardTitle(), for the browser-tab <title>
+	Loading        bool   // the pre-poll shell: show a loading line, not the "no agents" empty state
 
 	// Debug, PeekEnabled and ExecEnabled only exist so the shared "styles" define
 	// (which the dashboard gates a couple of table min-width rules on) renders for
@@ -227,6 +233,7 @@ type aggregator struct {
 
 	mu       sync.Mutex
 	lastSeen map[string]peerMemo
+	selfSeen map[string]bool // peer entries that have reported our own hostname; dropped from the dropdown and count
 }
 
 // newFederateClient is the overview's dedicated client: 2s to connect so a
@@ -246,22 +253,26 @@ func newFederateClient() *http.Client {
 func newAggregator(peers []string, bindHost string, allowed []string, client *http.Client, localRows func(now time.Time) ([]Agent, error)) *aggregator {
 	return &aggregator{
 		peers: peers, self: dashboardTitle(), bindHost: bindHost, allowedHosts: allowed,
-		client: client, localRows: localRows, lastSeen: map[string]peerMemo{},
+		client: client, localRows: localRows,
+		lastSeen: map[string]peerMemo{}, selfSeen: map[string]bool{},
 	}
 }
 
 // peerResult is one peer's fan-out outcome: rows on success, a notice on
-// failure, and both nil when the peer reported our own hostname (skipped).
+// failure, and self=true (rows and notice both nil) when the peer reported our
+// own hostname (skipped everywhere, dropdown and count included).
 type peerResult struct {
 	rows   []Agent
 	notice *peerNotice
+	self   bool
 }
 
 // fetch pulls one peer's /api/roster. A non-200, undecodable JSON or any
 // transport error yields a notice; a peer reporting our own hostname yields
-// neither (silently skipped).
-func (ag *aggregator) fetch(entry string, now time.Time) peerResult {
-	req, err := http.NewRequest(http.MethodGet, "http://"+entry+"/api/roster", nil)
+// self=true (silently skipped). The caller's context cancels the request, so a
+// closed overview tab tears the fan-out down.
+func (ag *aggregator) fetch(ctx context.Context, entry string, now time.Time) peerResult {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+entry+"/api/roster", nil)
 	if err != nil {
 		return peerResult{notice: ag.notice(entry, "bad peer address", now)}
 	}
@@ -278,9 +289,13 @@ func (ag *aggregator) fetch(entry string, now time.Time) peerResult {
 		return peerResult{notice: ag.notice(entry, "unreadable response", now)}
 	}
 	// A peer reporting our own hostname (one shared CLODHOPPER_PEERS on every
-	// machine) would double the local rows, so skip it silently.
+	// machine) would double the local rows, so skip it silently — and remember it
+	// so machines() drops it from the dropdown and the "across N machines" count.
 	if wire.Host != "" && strings.EqualFold(wire.Host, ag.self) {
-		return peerResult{}
+		ag.mu.Lock()
+		ag.selfSeen[entry] = true
+		ag.mu.Unlock()
+		return peerResult{self: true}
 	}
 	label := wire.Host
 	if label == "" {
@@ -326,14 +341,20 @@ func (ag *aggregator) remember(entry, label string, now time.Time) {
 	ag.mu.Unlock()
 }
 
-// machines lists every configured machine for the dropdown: the local machine
-// first, then each peer entry labelled with its last reported host.
+// machines lists the machines for the dropdown: the local machine first, then
+// each configured peer entry labelled with its last reported host. A peer that
+// has reported our own hostname (selfSeen), or whose entry is literally the
+// local hostname, is dropped: it is this machine, so it must not add a second
+// option under a key that already belongs to the local machine.
 func (ag *aggregator) machines() []machineOption {
 	out := make([]machineOption, 0, len(ag.peers)+1)
 	out = append(out, machineOption{Key: ag.self, Label: ag.self})
 	ag.mu.Lock()
 	defer ag.mu.Unlock()
 	for _, e := range ag.peers {
+		if ag.selfSeen[e] || strings.EqualFold(e, ag.self) {
+			continue
+		}
 		label := e
 		if memo, ok := ag.lastSeen[e]; ok && memo.label != "" {
 			label = memo.label
@@ -343,36 +364,58 @@ func (ag *aggregator) machines() []machineOption {
 	return out
 }
 
+// localNotice reports that this machine's own roster could not be built, in the
+// same notice list the peers use. Local is set so the template drops the
+// "unreachable … last seen" phrasing, which reads wrong for the local machine.
+func (ag *aggregator) localNotice() *peerNotice {
+	return &peerNotice{Entry: ag.self, Reason: "local roster could not be built", Local: true}
+}
+
 // overview builds the merged roster: it fans out to every peer in parallel,
 // builds its own local rows the same way, merges and shares the roster sort and
 // grouping, then filters by machine, source and branch. A peer that fails
-// contributes no rows and a notice instead; the page never blocks on it.
-func (ag *aggregator) overview(machine, source, branch string, refresh int, now time.Time) overviewData {
+// contributes no rows and a notice instead; a failed local build is likewise a
+// notice, not a silently missing machine. The page never blocks on a peer. ctx
+// is the caller's: a closed tab cancels the fan-out. Local rows take the same
+// wire round-trip the peers do (toWireRow → toAgent), so every row renders from
+// the identical, non-exec field set — no Cwd copy button, no block-jump button,
+// nothing the overview has no handler for — differing only in machine and link.
+func (ag *aggregator) overview(ctx context.Context, machine, source, branch string, refresh int, now time.Time) overviewData {
 	results := make([]peerResult, len(ag.peers))
 	var wg sync.WaitGroup
 	for i, e := range ag.peers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i] = ag.fetch(e, now)
+			results[i] = ag.fetch(ctx, e, now)
 		}()
 	}
 
 	var rows []Agent
-	if local, err := ag.localRows(now); err == nil {
-		for i := range local {
-			local[i].Machine, local[i].MachineLabel, local[i].MachineLink = ag.self, ag.self, "/"
+	var notices []peerNotice
+	machineCount := 0 // machines that contributed to this view, for "across N machines"
+	if local, err := ag.localRows(now); err != nil {
+		notices = append(notices, *ag.localNotice())
+	} else {
+		machineCount++
+		for _, a := range local {
+			ra := toWireRow(a, now).toAgent(ag.self, ag.self, now)
+			ra.MachineLink = "/" // the local row links to this machine's own board, not http://self/
+			rows = append(rows, ra)
 		}
-		rows = local
 	}
 	wg.Wait()
 
-	var notices []peerNotice
 	for _, res := range results {
-		rows = append(rows, res.rows...)
+		if res.self {
+			continue // this machine reported through a peer entry; already counted as local
+		}
 		if res.notice != nil {
 			notices = append(notices, *res.notice)
+			continue
 		}
+		machineCount++
+		rows = append(rows, res.rows...)
 	}
 
 	sortRoster(rows)
@@ -381,15 +424,14 @@ func (ag *aggregator) overview(machine, source, branch string, refresh int, now 
 	sources := overviewSources(rows, source)
 	branches := rosterBranches(rows, branch)
 	rows = filterOverview(rows, machine, source, branch)
-	machines := ag.machines()
 
 	d := overviewData{
-		Rows: rows, Notices: notices, Machines: machines,
+		Rows: rows, Notices: notices, Machines: ag.machines(),
 		Sources: sources, Branches: branches,
-		AgentCount: len(rows), MachineCount: len(machines),
+		AgentCount: len(rows), MachineCount: machineCount,
 		FilterMachine: machine, FilterSource: source, FilterBranch: branch,
 		RefreshSecs: refresh, RefreshOptions: refreshOptions(refresh),
-		Host: ag.self, Now: now,
+		Host: ag.self,
 	}
 	d.Signature = overviewSignature(d)
 	return d
@@ -398,14 +440,18 @@ func (ag *aggregator) overview(machine, source, branch string, refresh int, now 
 // shell builds the overview's page-shell data WITHOUT fanning out to peers: only
 // the chrome the shell renders (the machine dropdown from config, the filters and
 // the refresh select). The first poll fills in the rows, so a sleeping machine
-// never delays the shell. Rows, Notices and Signature stay zero here.
-func (ag *aggregator) shell(machine, source, branch string, refresh int, now time.Time) overviewData {
+// never delays the shell. Rows, Notices and Signature stay zero here, and
+// Loading is set so the pre-poll shell shows a loading line, not the "no agents"
+// empty state, which belongs only to a real answer. MachineCount is the
+// configured machines as a pre-poll estimate; the first poll replaces it.
+func (ag *aggregator) shell(machine, source, branch string, refresh int) overviewData {
 	machines := ag.machines()
 	return overviewData{
+		Loading:  true,
 		Machines: machines, MachineCount: len(machines),
 		FilterMachine: machine, FilterSource: source, FilterBranch: branch,
 		RefreshSecs: refresh, RefreshOptions: refreshOptions(refresh),
-		Host: ag.self, Now: now,
+		Host: ag.self,
 	}
 }
 
@@ -444,20 +490,37 @@ func overviewSources(rows []Agent, selected string) []string {
 }
 
 // overviewSignature fingerprints the report-worthy view so the poller swaps only
-// on a real change. Like viewSignature it omits purely time-derived values (idle
-// counters, the last-seen clock): a peer going unreachable changes its entry and
-// reason, which are hashed.
+// on a real change. The hashed fields are exactly those the overview row
+// template ("overviewcontent") and the shared defines it calls
+// (branchcelloverview, statuscell, blockchip, cicell, modelchip) read — so any
+// rendered change repaints and nothing cosmetic does. Like viewSignature it uses
+// %q for free text, so one field's tail cannot masquerade as the next field's
+// head (a collision there is a stale board). It omits purely time-derived values
+// — the idle counter and its IdleSince anchor, the subagent age and its
+// SubagentSince anchor (both rebased onto the aggregator's clock every poll, so
+// they would jitter), and a notice's last-seen clock. A started/stopped subagent
+// still repaints: its Status and WaitingOn count are hashed.
+//
+// ModelLabel/ModelTier are derived from Model (modelLabel), so hashing Model
+// covers the model chip; GroupKey/GroupStart/Grouped/NestDepth cover the
+// grouping accents and dividers rowClass emits.
 func overviewSignature(d overviewData) string {
 	h := fnv.New64a()
 	fmt.Fprintf(h, "a:%d|m:%d", d.AgentCount, d.MachineCount)
 	for _, a := range d.Rows {
-		fmt.Fprintf(h, "|r:%s:%s:%s:%d:%s:%t:%s:%d:%d:%t:%s:%s:%s:%s:%d:%t",
-			a.Machine, a.SessionID, a.Status, a.StatusRank, a.Doing, a.DoingActive,
-			a.CI, a.CIFails, a.CIPasses, a.CIConflict, a.CIQueue, a.CIDone,
-			a.BlockedOn, a.WaitingOn, a.CIQueuePos, a.CIQueueStuck)
+		fmt.Fprintf(h, "|r:%q:%q:%q:%q:%d:%t:%t:%d:%q:%q:%q:%q:%t:%q:%q:%q:%q:%q:%q:%q:%t:%q:%d:%d:%t:%t:%q:%q:%d:%t:%q:%q",
+			a.Machine, a.MachineLabel, a.MachineLink, a.SessionID, a.StatusRank, a.GroupStart, a.Grouped, a.NestDepth, a.GroupKey,
+			a.SourceApp, a.Branch, a.Worktree, a.Rebasing, a.BranchGuess, a.TmuxSession, a.ClaudeName,
+			a.Status, a.WaitingOn, a.WaitingOnDetail, a.Doing, a.DoingActive, a.Model,
+			a.CIFails, a.CIPasses, a.CIConflict, a.CIDraft, a.CIDone, a.CIQueue, a.CIQueuePos, a.CIQueueStuck, a.CIQueueReason,
+			a.CI)
+		fmt.Fprintf(h, ":%q", a.BlockedOn)
+		for _, l := range a.BlockedAlso {
+			fmt.Fprintf(h, ":%q", l)
+		}
 	}
 	for _, n := range d.Notices {
-		fmt.Fprintf(h, "|u:%s:%s", n.Entry, n.Reason)
+		fmt.Fprintf(h, "|u:%q:%q:%t", n.Entry, n.Reason, n.Local)
 	}
 	return strconv.FormatUint(h.Sum64(), 16)
 }
@@ -466,14 +529,14 @@ func overviewSignature(d overviewData) string {
 // merged roster table), returned by the poll endpoint. It renders the shared
 // template set's "overviewcontent" define, reusing the dashboard's chip partials;
 // no peer string becomes a CSS class (ciClass/rowClass map to closed sets and the
-// model tier is derived locally). Kept as one marked function so the poll body is
-// a single edit. Best-effort like the rest: an unexpected render error yields "".
-func renderOverviewRoster(d overviewData) string {
+// model tier is derived locally). A render error is surfaced to the caller, not
+// swallowed as an empty roster that would blank the poller's table.
+func renderOverviewRoster(d overviewData) (string, error) {
 	var buf bytes.Buffer
 	if err := dashboardTmpl.ExecuteTemplate(&buf, "overviewcontent", d); err != nil {
-		return ""
+		return "", err
 	}
-	return buf.String()
+	return buf.String(), nil
 }
 
 // overviewRefresh reads the ?refresh=N poll cadence (seconds), falling back to the
@@ -498,7 +561,7 @@ func handleOverview(w http.ResponseWriter, r *http.Request, ag *aggregator) {
 		return
 	}
 	q := r.URL.Query()
-	d := ag.shell(q.Get("machine"), q.Get("source_app"), q.Get("branch"), overviewRefresh(q), time.Now())
+	d := ag.shell(q.Get("machine"), q.Get("source_app"), q.Get("branch"), overviewRefresh(q))
 	var buf bytes.Buffer
 	if err := dashboardTmpl.ExecuteTemplate(&buf, "overview", d); err != nil {
 		http.Error(w, "render error", http.StatusInternalServerError)
@@ -517,11 +580,16 @@ func handleOverviewState(w http.ResponseWriter, r *http.Request, ag *aggregator)
 		return
 	}
 	q := r.URL.Query()
-	data := ag.overview(q.Get("machine"), q.Get("source_app"), q.Get("branch"), overviewRefresh(q), time.Now())
+	data := ag.overview(r.Context(), q.Get("machine"), q.Get("source_app"), q.Get("branch"), overviewRefresh(q), time.Now())
+	html, err := renderOverviewRoster(data)
+	if err != nil {
+		http.Error(w, "render error", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"signature": data.Signature,
-		"html":      renderOverviewRoster(data),
+		"html":      html,
 		"sources":   data.Sources,
 		"branches":  data.Branches,
 	})
