@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -269,6 +270,121 @@ func TestOverviewPollRefusesForwarded(t *testing.T) {
 	// The overview is read-only: no CSRF token, no action markup, ever.
 	if strings.Contains(resp.HTML, "csrf") || strings.Contains(resp.HTML, "/api/action") || strings.Contains(resp.HTML, "<form") {
 		t.Errorf("overview html carries a write control:\n%s", resp.HTML)
+	}
+}
+
+// TestOverviewContentRendersMachineChipsAndLinks renders the merged roster the
+// poller swaps in and checks that rows from two machines land in one group, each
+// tagged with its own machine chip and a link to that machine's board.
+func TestOverviewContentRendersMachineChipsAndLinks(t *testing.T) {
+	now := time.Now()
+	local := []Agent{{SessionID: "L1", SourceApp: "clod", Branch: "fix-279", Status: statusWorking}}
+	entry := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{
+		{SessionID: "P1", SourceApp: "clod", Branch: "fix-279", Status: statusWaiting},
+	}})
+	d := testAggregator([]string{entry}, local).overview("", "", "", 60, now)
+	html := renderOverviewRoster(d)
+
+	if html == "" {
+		t.Fatal("overviewcontent rendered empty")
+	}
+	// Both machines' chips and board links appear.
+	for _, want := range []string{
+		`<span class="machinechip" title="studio">studio</span>`,
+		`href="http://` + entry + `/"`,
+		`href="/"`, // the local row links to this machine's own board
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("overview html missing %q:\n%s", want, html)
+		}
+	}
+	// One cross-machine cluster: both rows carry the grouped accent.
+	if n := strings.Count(html, `class="grouped`) + strings.Count(html, ` grouped"`) + strings.Count(html, ` grouped `); n < 2 {
+		t.Errorf("want both rows grouped, got %d grouped markers:\n%s", n, html)
+	}
+}
+
+// TestOverviewEscapesHostilePeerStrings feeds a peer row whose every text field
+// carries an HTML/attribute-breaking payload and proves the overview escapes it
+// and never lets it reach a class attribute (ciClass/rowClass map to closed sets
+// and the model tier is derived locally).
+func TestOverviewEscapesHostilePeerStrings(t *testing.T) {
+	now := time.Now()
+	const evil = `zz"><script>alert(1)</script>`
+	entry := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{{
+		SessionID: "P1", SourceApp: evil, Branch: evil, Status: evil, CI: evil, Model: evil,
+	}}})
+	d := testAggregator([]string{entry}, nil).overview("", "", "", 60, now)
+	html := renderOverviewRoster(d)
+
+	// The raw payload must never render unescaped (it would otherwise execute).
+	if strings.Contains(html, "<script>alert(1)</script>") {
+		t.Errorf("hostile payload rendered unescaped:\n%s", html)
+	}
+	// It is present, but only as escaped text.
+	if !strings.Contains(html, "&lt;script&gt;") {
+		t.Errorf("expected the payload escaped as text; got:\n%s", html)
+	}
+	// It must never land inside a class attribute, where it could not be escaped
+	// into harmlessness.
+	for _, m := range regexp.MustCompile(`class="([^"]*)"`).FindAllStringSubmatch(html, -1) {
+		if strings.Contains(m[1], "zz") {
+			t.Errorf("hostile string leaked into a class attribute: %q", m[1])
+		}
+	}
+}
+
+// TestOverviewContentRendersNotice proves an unreachable peer's reason and
+// last-seen show up in the overview's notice line.
+func TestOverviewContentRendersNotice(t *testing.T) {
+	now := time.Now()
+	entry := deadPeer(t)
+	d := testAggregator([]string{entry}, nil).overview("", "", "", 60, now)
+	html := renderOverviewRoster(d)
+
+	for _, want := range []string{entry, "unreachable", "no answer", "never"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("notice line missing %q:\n%s", want, html)
+		}
+	}
+}
+
+// TestOverviewPageIsReadOnly renders the full overview page shell and proves it
+// carries only read-only chrome: the board link, the filter form and the text
+// filter, but no CSRF token and no action/peek markup — the overview has no write
+// path, whatever --enable-merge does to the local board.
+func TestOverviewPageIsReadOnly(t *testing.T) {
+	ag := testAggregator(nil, []Agent{{SessionID: "L1", SourceApp: "clod", Branch: "b", Status: statusWorking}})
+	r := httptest.NewRequest(http.MethodGet, "/overview", nil)
+	r.RemoteAddr, r.Host = "127.0.0.1:9", "127.0.0.1"
+	rec := httptest.NewRecorder()
+	handleOverview(rec, r, ag)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d", rec.Code)
+	}
+	html := rec.Body.String()
+	for _, want := range []string{`href="/"`, `id="ck-filters"`, `id="ck-q"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("overview page missing read-only chrome %q", want)
+		}
+	}
+	// data-action="…" is the write-button marker; the bare substring also appears
+	// in a CSS selector in the shared styles, so match the quoted attribute form.
+	for _, bad := range []string{"data-csrf", "X-Clodhopper-Token", "/api/action", `data-action="`, `data-pane="`} {
+		if strings.Contains(html, bad) {
+			t.Errorf("overview page carries a write/peek control %q:\n%s", bad, html)
+		}
+	}
+}
+
+// TestDashboardOverviewLinkOnlyWithPeers proves / links to /overview exactly when
+// peers are configured (HasPeers), and shows nothing otherwise.
+func TestDashboardOverviewLinkOnlyWithPeers(t *testing.T) {
+	if html := renderDashboard(t, dashboardData{}); strings.Contains(html, `href="/overview"`) {
+		t.Errorf("dashboard links to /overview with no peers:\n%s", html)
+	}
+	if html := renderDashboard(t, dashboardData{HasPeers: true}); !strings.Contains(html, `href="/overview"`) {
+		t.Errorf("dashboard missing the /overview link with peers:\n%s", html)
 	}
 }
 

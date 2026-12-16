@@ -1641,7 +1641,7 @@ func getBody(t *testing.T, db *sql.DB, target string) string {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, target, nil)
 	rec := httptest.NewRecorder()
-	handleDashboard(rec, req, db, newCICache(nil), &peekConfig{cache: newPaneCache()}, &actionConfig{})
+	handleDashboard(rec, req, db, newCICache(nil), &peekConfig{cache: newPaneCache()}, &actionConfig{}, false)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d", rec.Code)
 	}
@@ -1673,7 +1673,7 @@ func TestHandleDashboardClientGoneWritesHeaderOnce(t *testing.T) {
 	}
 	defer db.Close()
 	w := &goneWriter{h: http.Header{}}
-	handleDashboard(w, httptest.NewRequest(http.MethodGet, "/", nil), db, newCICache(nil), &peekConfig{cache: newPaneCache()}, &actionConfig{})
+	handleDashboard(w, httptest.NewRequest(http.MethodGet, "/", nil), db, newCICache(nil), &peekConfig{cache: newPaneCache()}, &actionConfig{}, false)
 	if w.headers != 1 {
 		t.Errorf("WriteHeader called %d times, want 1", w.headers)
 	}

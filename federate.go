@@ -1,14 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
-	"html/template"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -201,6 +202,14 @@ type overviewData struct {
 	Signature      string
 	Host           string    // dashboardTitle(), for the browser-tab <title>
 	Now            time.Time // render time
+
+	// Debug, PeekEnabled and ExecEnabled only exist so the shared "styles" define
+	// (which the dashboard gates a couple of table min-width rules on) renders for
+	// the overview too. They are always false: the overview has no such columns and
+	// no write path.
+	Debug       bool
+	PeekEnabled bool
+	ExecEnabled bool
 }
 
 // aggregator is the serve --peers state: the configured peers, this machine's
@@ -386,6 +395,20 @@ func (ag *aggregator) overview(machine, source, branch string, refresh int, now 
 	return d
 }
 
+// shell builds the overview's page-shell data WITHOUT fanning out to peers: only
+// the chrome the shell renders (the machine dropdown from config, the filters and
+// the refresh select). The first poll fills in the rows, so a sleeping machine
+// never delays the shell. Rows, Notices and Signature stay zero here.
+func (ag *aggregator) shell(machine, source, branch string, refresh int, now time.Time) overviewData {
+	machines := ag.machines()
+	return overviewData{
+		Machines: machines, MachineCount: len(machines),
+		FilterMachine: machine, FilterSource: source, FilterBranch: branch,
+		RefreshSecs: refresh, RefreshOptions: refreshOptions(refresh),
+		Host: ag.self, Now: now,
+	}
+}
+
 // filterOverview narrows the merged rows to a machine, source_app and branch
 // ("" matches any), the way filterRows does for the local board, re-marking
 // groups so a dropped first group leaves no leading divider.
@@ -439,58 +462,62 @@ func overviewSignature(d overviewData) string {
 	return strconv.FormatUint(h.Sum64(), 16)
 }
 
-// renderOverviewRoster is the overview's roster-region HTML, returned by the
-// poll endpoint. It is a PLACEHOLDER: part 2 (#279) replaces it with a
-// templates/overview.html render reusing the dashboard's chip partials. It is
-// kept as one marked function so that swap is a single edit. Everything is HTML
-// escaped; no peer string becomes a CSS class.
+// renderOverviewRoster is the overview's swapped region (the heading, notices and
+// merged roster table), returned by the poll endpoint. It renders the shared
+// template set's "overviewcontent" define, reusing the dashboard's chip partials;
+// no peer string becomes a CSS class (ciClass/rowClass map to closed sets and the
+// model tier is derived locally). Kept as one marked function so the poll body is
+// a single edit. Best-effort like the rest: an unexpected render error yields "".
 func renderOverviewRoster(d overviewData) string {
-	var b strings.Builder
-	for _, n := range d.Notices {
-		fmt.Fprintf(&b, "<p class=\"notice\">%s unreachable: %s, last seen %s</p>",
-			esc(n.Entry), esc(n.Reason), esc(n.LastSeen))
+	var buf bytes.Buffer
+	if err := dashboardTmpl.ExecuteTemplate(&buf, "overviewcontent", d); err != nil {
+		return ""
 	}
-	b.WriteString("<table class=\"roster\">")
-	for _, a := range d.Rows {
-		fmt.Fprintf(&b, "<tr data-group=\"%s\"><td>%s</td><td>%s</td><td>%s / %s</td><td>%s</td><td>%s</td></tr>",
-			esc(a.GroupKey), esc(a.MachineLabel), esc(a.Status), esc(a.SourceApp), esc(a.Branch), esc(a.ModelLabel), esc(a.Doing))
-	}
-	b.WriteString("</table>")
-	return b.String()
+	return buf.String()
 }
 
-// esc HTML-escapes a peer-supplied string for the placeholder render.
-func esc(s string) string { return template.HTMLEscapeString(s) }
+// overviewRefresh reads the ?refresh=N poll cadence (seconds), falling back to the
+// overview default; a value out of range is ignored, not clamped.
+func overviewRefresh(q url.Values) int {
+	if v := q.Get("refresh"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= refreshMax {
+			return n
+		}
+	}
+	return overviewDefaultRefresh
+}
 
-// handleOverview serves the overview page shell. Part 2 writes the real
-// template; until then it is a minimal placeholder and the first poll fills the
-// roster. Gated like the actions (execPeerAllowed): loopback or Tailscale only,
-// so peers' rows never leave the tailnet.
+// handleOverview serves the overview page shell. It does NOT fan out to peers
+// (ag.shell): the shell renders at once and the first poll fills the roster, so a
+// sleeping machine costs only that first poll. Gated like the actions
+// (execPeerAllowed): loopback or Tailscale only, so peers' rows never leave the
+// tailnet.
 func handleOverview(w http.ResponseWriter, r *http.Request, ag *aggregator) {
 	if ok, why := execPeerAllowed(r, ag.bindHost, ag.allowedHosts, true); !ok {
 		http.Error(w, why, http.StatusForbidden)
 		return
 	}
+	q := r.URL.Query()
+	d := ag.shell(q.Get("machine"), q.Get("source_app"), q.Get("branch"), overviewRefresh(q), time.Now())
+	var buf bytes.Buffer
+	if err := dashboardTmpl.ExecuteTemplate(&buf, "overview", d); err != nil {
+		http.Error(w, "render error", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, "<!doctype html><title>"+esc(ag.self)+" overview</title><body><p>overview (part 2 renders the page)</p>")
+	_, _ = buf.WriteTo(w)
 }
 
-// handleOverviewState is the overview's poll endpoint: it returns the merged
-// roster HTML and the option lists the page fills its selects from. Same gate as
-// handleOverview.
+// handleOverviewState is the overview's poll endpoint: it fans out to peers and
+// returns the merged roster HTML plus the option lists the page fills its selects
+// from. Same gate as handleOverview.
 func handleOverviewState(w http.ResponseWriter, r *http.Request, ag *aggregator) {
 	if ok, why := execPeerAllowed(r, ag.bindHost, ag.allowedHosts, true); !ok {
 		http.Error(w, why, http.StatusForbidden)
 		return
 	}
 	q := r.URL.Query()
-	refresh := overviewDefaultRefresh
-	if v := q.Get("refresh"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= refreshMax {
-			refresh = n
-		}
-	}
-	data := ag.overview(q.Get("machine"), q.Get("source_app"), q.Get("branch"), refresh, time.Now())
+	data := ag.overview(q.Get("machine"), q.Get("source_app"), q.Get("branch"), overviewRefresh(q), time.Now())
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"signature": data.Signature,

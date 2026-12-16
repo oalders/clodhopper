@@ -31,18 +31,28 @@ import (
 //go:embed templates/dashboard.html
 var dashboardHTML string
 
-var dashboardTmpl = template.Must(
-	template.New("dashboard").Funcs(template.FuncMap{
+//go:embed templates/overview.html
+var overviewHTML string
+
+// dashboardTmpl is the set rendering both pages: the "dashboard" template is its
+// root (Execute renders /), and "overview" (the federated page, #279) is parsed
+// into the SAME set so it reuses the shared defines (styles, statuscell, cicell,
+// modelchip, typefilter, …). ExecuteTemplate picks the page.
+var dashboardTmpl = func() *template.Template {
+	t := template.Must(template.New("dashboard").Funcs(template.FuncMap{
 		"short":       shortID,
 		"shortTS":     shortTS,
 		"rowClass":    rowClass,
+		"ciClass":     ciClass,
 		"ciMarkSlots": ciMarkSlots,
 		"sessionCh":   sessionCh,
 		"blockChip":   func(a Agent, exec bool) blockChipView { return blockChipView{a, exec} },
 		"blockGroups": blockGroups,
 		"memSize":     memSize,
-	}).Parse(dashboardHTML),
-)
+	}).Parse(dashboardHTML))
+	template.Must(t.New("overview").Parse(overviewHTML))
+	return t // the root: dashboardTmpl.Execute renders /, ExecuteTemplate picks "overview"
+}()
 
 // blockGroup is one <optgroup> of the block picker: the rows of one app.
 type blockGroup struct {
@@ -151,6 +161,18 @@ func rowClass(a Agent) string {
 		classes = append(classes, "nested", "nest-"+strconv.Itoa(a.NestDepth))
 	}
 	return strings.Join(classes, " ")
+}
+
+// ciClass maps a CI verdict to its CSS class from the closed set of local verdicts,
+// so a peer-supplied value on the overview can never land in a class attribute. ""
+// and any unknown value become "none", matching the dashboard's former inline
+// {{ if .CI }}{{ .CI }}{{ else }}none{{ end }}, so / renders byte-for-byte the same.
+func ciClass(ci string) string {
+	switch ci {
+	case "green", "pending", "failing", "soft-failing", "ejected":
+		return ci
+	}
+	return "none"
 }
 
 // shortID trims a session UUID to a glanceable prefix for the roster.
@@ -338,6 +360,10 @@ type dashboardData struct {
 	Debug       bool // true when ?debug=1; renders the Activity + Recent-events diagnostics sections (off by default: the roster is the whole board)
 	// GHRateLimited is true while the ghGate holds gh lookups back, so the meta line can say why CI looks frozen.
 	GHRateLimited bool
+	// HasPeers is true when serve --peers is configured, so the shell shows the one
+	// plain link to /overview (and nothing when no peers). Set by handleDashboard,
+	// not buildDashboardData, so the poll partial (/api/state) never carries it.
+	HasPeers bool
 }
 
 // refreshOption is one entry in the auto-refresh interval dropdown.
@@ -467,7 +493,7 @@ func newServeMux(db *sql.DB, ci *cwdCache[ciResult], peek *peekConfig, act *acti
 			http.NotFound(w, r)
 			return
 		}
-		handleDashboard(w, r, db, ci, peek, act)
+		handleDashboard(w, r, db, ci, peek, act, ag != nil)
 	})
 	// /api/roster is always on: it serves this machine's own board as JSON for an
 	// aggregator, Host allowlist only (the middleware below), no peer gate.
@@ -1157,12 +1183,13 @@ func setSecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
 }
 
-func handleDashboard(w http.ResponseWriter, r *http.Request, db *sql.DB, ci *cwdCache[ciResult], peek *peekConfig, act *actionConfig) {
+func handleDashboard(w http.ResponseWriter, r *http.Request, db *sql.DB, ci *cwdCache[ciResult], peek *peekConfig, act *actionConfig, hasPeers bool) {
 	data, err := buildDashboardData(r, db, ci, peek, act)
 	if err != nil {
 		http.Error(w, "dashboard error", http.StatusInternalServerError)
 		return
 	}
+	data.HasPeers = hasPeers
 	// Render into a buffer, as handleState does: streaming to w meant a failed
 	// write (a client that reloaded mid-render) fell through to http.Error after
 	// the 200 was already sent — "superfluous response.WriteHeader".

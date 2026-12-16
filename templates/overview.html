@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ .Host }} overview</title>
+  {{ template "themehead" }}
+  <style>{{ template "styles" . }}</style>
+  <style>
+    /* Overview-only chrome. Everything else comes from the shared "styles" define,
+       so the roster, chips and layout match / exactly. */
+    .machinechip {
+      padding: 0 6px; border-radius: var(--radius-pill); font-size: var(--fs-xs);
+      white-space: nowrap; color: var(--text-2);
+      background: color-mix(in srgb, currentColor 14%, transparent);
+    }
+    td.link, th.link { text-align: center; }
+    td.link a { color: var(--text-2); text-decoration: none; font-size: var(--fs-md); }
+    td.link a:hover { color: var(--brand); }
+    .ck-notices { margin: 0 0 12px; display: flex; flex-direction: column; gap: 4px; }
+    .ck-notices .notice {
+      font-size: var(--fs-sm); color: var(--pending);
+      padding: 4px 8px; border-radius: var(--radius-sm);
+      background: color-mix(in srgb, var(--pending) 12%, transparent);
+    }
+    .ck-empty { color: var(--text-2); font-size: var(--fs-sm); margin: 0; }
+  </style>
+</head>
+<body data-refresh="{{ .RefreshSecs }}" data-signature="{{ .Signature }}">
+  <header class="ck-header">
+    <div class="ck-brand">
+      <span class="ck-prompt">$</span>
+      <h1 class="ck-wordmark">clod<span class="acct">hopper</span></h1>
+      <span class="ck-cursor" aria-hidden="true"></span>
+      <span class="ck-tagline">overview</span>
+    </div>
+    <div class="ck-headright">
+      <a class="ck-btn" href="/" title="this machine's own board">board</a>
+    </div>
+  </header>
+
+  <form method="get" id="ck-filters" class="ck-filters">
+    <span class="ck-field">
+      <label for="machine">machine</label>
+      <span class="ck-selectbox">
+        <select name="machine" id="machine" onchange="this.form.submit()">
+          <option value="">all</option>
+          {{ range .Machines }}<option value="{{ .Key }}" {{ if eq .Key $.FilterMachine }}selected{{ end }}>{{ .Label }}</option>{{ end }}
+        </select>
+        <span class="ck-caret" aria-hidden="true">▼</span>
+      </span>
+    </span>
+    <span class="ck-field">
+      <label for="source_app">source_app</label>
+      <span class="ck-selectbox">
+        <select name="source_app" id="source_app" onchange="this.form.submit()">
+          <option value="">all</option>
+          {{ if .FilterSource }}<option value="{{ .FilterSource }}" selected>{{ .FilterSource }}</option>{{ end }}
+        </select>
+        <span class="ck-caret" aria-hidden="true">▼</span>
+      </span>
+    </span>
+    <span class="ck-field">
+      <label for="branch">branch</label>
+      <span class="ck-selectbox">
+        <select name="branch" id="branch" onchange="this.form.submit()">
+          <option value="">all</option>
+          {{ if .FilterBranch }}<option value="{{ .FilterBranch }}" selected>{{ .FilterBranch }}</option>{{ end }}
+        </select>
+        <span class="ck-caret" aria-hidden="true">▼</span>
+      </span>
+    </span>
+    <button type="submit" class="ck-btn ck-btn-primary">filter</button>
+    <span class="ck-spring"></span>
+    <span class="ck-field">
+      <label for="refresh">auto-refresh</label>
+      <span class="ck-selectbox">
+        <select name="refresh" id="refresh" onchange="this.form.submit()">
+          {{ range .RefreshOptions }}<option value="{{ .Secs }}" {{ if .Selected }}selected{{ end }}>{{ .Label }}</option>{{ end }}
+        </select>
+        <span class="ck-caret" aria-hidden="true">▼</span>
+      </span>
+    </span>
+  </form>
+
+  <!-- Outside #content so a poll swap keeps the term and the focus. -->
+  <div class="ck-qbar">
+    <input type="search" id="ck-q" class="ck-q" placeholder="filter rows ( / )" title="show only roster rows containing this text (Esc clears)" autocomplete="off" spellcheck="false">
+    <button type="button" id="ck-qclear" class="ck-btn ck-qclear" title="clear the filter">×</button>
+    <span id="ck-qcount" class="ck-qcount"></span>
+    <span id="ck-qnone" class="ck-qnone" hidden></span>
+  </div>
+
+  <main id="content">{{ template "overviewcontent" . }}</main>
+
+  <footer class="ck-footer">
+    clodhopper · overview · read-only · <span class="host">{{ .Host }}</span> — best-effort, like everything else here.
+  </footer>
+
+  <script>
+  // The overview has its own small poller, deliberately separate from /'s: it has
+  // no actions, peeks or pinned sort to carry across a swap, so a plain innerHTML
+  // replace of #content is safe. It polls /api/overview (which fans out to the
+  // peers) and swaps only when the merged view's signature changes.
+  (function () {
+    var content = document.getElementById('content');
+    var refresh = parseInt(document.body.dataset.refresh, 10) || 0;
+    var sig = document.body.dataset.signature || '';
+    var inFlight = false;
+
+    function fmtIdle(s) {
+      if (s < 60) return s + 's';
+      if (s < 3600) return Math.floor(s / 60) + 'm';
+      return Math.floor(s / 3600) + 'h';
+    }
+    // Tick each idle cell from its absolute timestamp, in place — no swap needed.
+    function tickIdle() {
+      var now = Date.now() / 1000;
+      var cells = content.querySelectorAll('[data-since]');
+      for (var i = 0; i < cells.length; i++) {
+        var since = parseFloat(cells[i].getAttribute('data-since'));
+        if (!isNaN(since)) cells[i].textContent = fmtIdle(Math.max(0, Math.floor(now - since)));
+      }
+    }
+
+    // Rebuild a filter <select>'s options from the poll's value list, preserving
+    // the current selection (the server keeps a filtered-away value in the list so
+    // it stays selectable). Skipped while the control has focus so an open dropdown
+    // is not yanked shut mid-choice.
+    function fillSelect(id, values) {
+      var sel = document.getElementById(id);
+      if (!sel || sel === document.activeElement) return;
+      var prev = sel.value;
+      while (sel.options.length > 1) sel.remove(1); // keep the leading "all"
+      for (var i = 0; i < (values || []).length; i++) {
+        var o = document.createElement('option');
+        o.value = values[i];
+        o.textContent = values[i];
+        sel.appendChild(o);
+      }
+      sel.value = prev;
+    }
+
+    function applyFilter() {
+      try { if (window.__ckQFilter) window.__ckQFilter(); } catch (e) {}
+    }
+
+    function poll() {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
+      fetch('/api/overview' + location.search, { headers: { 'Accept': 'application/json' } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d) return;
+          fillSelect('source_app', d.sources);
+          fillSelect('branch', d.branches);
+          if (d.signature !== sig) {
+            sig = d.signature;
+            document.body.dataset.signature = sig;
+            content.innerHTML = d.html;
+            tickIdle();
+            applyFilter(); // re-hide rows the text filter excludes, post-swap
+          }
+        })
+        .catch(function () {})
+        .then(function () { inFlight = false; });
+    }
+
+    // First fill is unconditional, even with auto-refresh off, so the shell's empty
+    // roster is replaced by the merged one as soon as the peers answer.
+    poll();
+    if (refresh > 0) setInterval(poll, refresh * 1000);
+    // Local idle counters tick every second regardless of the poll cadence.
+    setInterval(tickIdle, 1000);
+    // Skip polling while the tab is hidden; catch up once with a single poll when
+    // it becomes visible again.
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) poll();
+    });
+  })();
+  </script>
+  {{ template "typefilter" }}
+</body>
+</html>
+
+{{/* overviewcontent is the swapped region the poller replaces: the merged-roster
+     heading, the unreachable-peer notices and the roster table. It reuses the
+     dashboard's cell defines (branchcellroster/statuscell/cicell/modelchip), and
+     every CSS class comes from a closed-set helper (ciClass, rowClass) or a local
+     flag, so a peer-supplied string is only ever escaped text, never a class. */}}
+{{ define "overviewcontent" }}
+  <div class="ck-meta">
+    {{ if .RefreshSecs }}<span class="live">live</span> · checks every {{ .RefreshSecs }}s{{ else }}auto-refresh off{{ end }}
+  </div>
+
+  <section class="ck-card">
+    <div class="ck-cardhead">
+      <h2>{{ .AgentCount }} agent{{ if ne .AgentCount 1 }}s{{ end }} across {{ .MachineCount }} machine{{ if ne .MachineCount 1 }}s{{ end }}</h2>
+    </div>
+
+    {{ if .Notices }}
+    <div class="ck-notices">
+      {{ range .Notices }}<div class="notice">⚠ {{ .Entry }} unreachable ({{ .Reason }}), last seen {{ .LastSeen }}</div>{{ end }}
+    </div>
+    {{ end }}
+
+    {{ if .Rows }}
+    <div class="ck-tablewrap">
+    <table class="roster ci-m{{ ciMarkSlots .Rows }}">
+      <colgroup>
+        <col style="width: 28ch"><col style="width: 30ch"><col style="width: 14ch"><col style="width: 11ch"><col><col style="width: var(--ci-w)"><col style="width: 8ch"><col style="width: 5ch">
+      </colgroup>
+      <thead>
+        <tr><th>branch</th><th>status</th><th>machine</th><th>model</th><th>doing</th><th class="ci">CI</th><th>idle</th><th class="link"><span class="ck-sr">board link</span></th></tr>
+      </thead>
+      <tbody>
+        {{ range .Rows }}
+        <tr data-group="{{ .GroupKey }}"{{ if .SessionID }} id="row-{{ .SessionID }}"{{ end }}{{ with rowClass . }} class="{{ . }}"{{ end }}>
+          {{ template "branchcellroster" . }}
+          {{ template "statuscell" (blockChip . false) }}
+          <td data-label="machine"><span class="machinechip" title="{{ .MachineLabel }}">{{ .MachineLabel }}</span></td>
+          <td data-label="model">{{ if .ModelLabel }}{{ template "modelchip" . }}{{ else }}<span aria-hidden="true">—</span>{{ end }}</td>
+          <td class="summary" data-label="doing">{{ if .Doing }}{{ if .DoingActive }}{{ .Doing }}{{ else }}<em title="last completed">{{ .Doing }}</em>{{ end }}{{ else }}—{{ end }}</td>
+          {{ template "cicell" . }}
+          <td class="idle" data-label="idle" data-since="{{ .IdleSince }}">{{ .Idle }}</td>
+          <td class="link" data-label="board"><a href="{{ .MachineLink }}" target="_blank" rel="noopener noreferrer" title="open {{ .MachineLabel }}'s board" aria-label="open {{ .MachineLabel }}'s board (opens in a new tab)">↗</a></td>
+        </tr>
+        {{ end }}
+      </tbody>
+    </table>
+    </div>
+    {{ else }}
+    <p class="ck-empty">No agents on any machine.</p>
+    {{ end }}
+  </section>
+{{ end }}
