@@ -69,7 +69,7 @@ test('the machine filter narrows the roster to one machine without a reload', as
   expect(await stillSamePage(page)).toBe(true);
 });
 
-// The first reply is held until the filter changes, then the re-poll until the stale reply is checked dropped.
+// The first reply is held until the filter changes; the re-poll is then held until the stale reply is shown dropped.
 test('a poll in flight when a filter changes is discarded and re-polled', async ({ page }) => {
   const urls: string[] = [];
   let releaseStale!: () => void;
@@ -447,15 +447,27 @@ test('sort ties fall back to server order, not the previous sort', async ({ page
   expect(server.every((id) => !id.endsWith('/'))).toBe(true);
   expect(new Set(server).size).toBe(server.length);
 
-  await sortBtn(page, 'machine').click();
-  await expect(sortBtn(page, 'machine').locator('.sortarrow')).toHaveText('▲');
-  await sortBtn(page, 'app').click();
-  await expect(sortBtn(page, 'app').locator('.sortarrow')).toHaveText('▲');
+  // Machine descending, so the previous sort disagrees with server order for some app ties.
+  const machineBtn = sortBtn(page, 'machine');
+  const appBtn = sortBtn(page, 'app');
+  await machineBtn.click();
+  await machineBtn.click();
+  await expect(machineBtn.locator('.sortarrow')).toHaveText('▼');
+  const prev = await ids();
+  await appBtn.click();
+  await expect(appBtn.locator('.sortarrow')).toHaveText('▲');
 
   const keys = await sortKeys(page, 'app');
   expect(new Set(keys).size).toBeLessThan(keys.length); // the fixture has app ties to break
   const order = await ids();
+  let compared = 0;
+  let contested = 0; // tied pairs the previous sort would have ordered the other way
   for (let i = 1; i < order.length; i++) {
-    if (keys[i] === keys[i - 1]) expect(server.indexOf(order[i])).toBeGreaterThan(server.indexOf(order[i - 1]));
+    if (keys[i] !== keys[i - 1]) continue;
+    compared++;
+    if (prev.indexOf(order[i]) < prev.indexOf(order[i - 1])) contested++;
+    expect(server.indexOf(order[i])).toBeGreaterThan(server.indexOf(order[i - 1]));
   }
+  expect(compared).toBeGreaterThan(0);
+  expect(contested).toBeGreaterThan(0);
 });
