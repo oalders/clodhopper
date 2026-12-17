@@ -1500,6 +1500,22 @@
   })();
 
   {{ define "typefilter" }}
+  // A roster row's sort key; ascending puts the most urgent / least idle first.
+  // Cells are found by data-label, not class: an idle session's status cell also
+  // carries class "idle" and nests a subagent [data-since].
+  function rosterSortKey(row, col) {
+    var cell = row.querySelector('td[data-label="' + col + '"]');
+    if (col !== 'status' && col !== 'idle') return cell ? cell.textContent.trim() : '';
+    var v = cell ? parseInt(cell.getAttribute(col === 'status' ? 'data-rank' : 'data-since'), 10) : NaN;
+    // Fail-safe only: the server always emits integer data-rank/data-since.
+    if (isNaN(v)) return Infinity;
+    return col === 'status' ? v : -v;
+  }
+  // Orders two rosterSortKey results of one column: text by locale, numbers numerically.
+  function rosterSortCmp(a, b) {
+    return typeof a === 'string' ? a.localeCompare(b) : (a < b ? -1 : a > b ? 1 : 0);
+  }
+
   // Repair group-start: it marks the first VISIBLE row of each group except the
   // very first, so it is position-derived and wrong after a pin reorder or a row
   // filter. Recompute exactly from data-group; leave `grouped` (membership) alone.
@@ -1655,18 +1671,6 @@
       try { localStorage.setItem('ch-pin-sort', sort ? sort.col + ':' + sort.dir : ''); } catch (e) {}
     }
 
-    // A group's sort key; ascending puts the most urgent / least idle first.
-    // Cells are found by data-label, not class: an idle session's status cell
-    // also carries class "idle".
-    function rowKey(row, col) {
-      var cell = row.querySelector('td[data-label="' + col + '"]');
-      if (col === 'app') return cell ? cell.textContent : '';
-      var v = cell ? parseInt(cell.getAttribute(col === 'status' ? 'data-rank' : 'data-since'), 10) : NaN;
-      // Fail-safe only: the server always emits integer data-rank/data-since.
-      if (isNaN(v)) return Infinity;
-      return col === 'status' ? v : -v;
-    }
-
     // The roster header lives inside #content, so every swap ships it plain;
     // this (re)adds the sort buttons and aria-sort while pinned and strips them
     // when not. Within one page the buttons are updated in place, so a header
@@ -1741,7 +1745,7 @@
       for (var i = 0; i < main.length; i++) {
         var g = main[i].getAttribute('data-group');
         if (sort) {
-          var rk = rowKey(main[i], sort.col);
+          var rk = rosterSortKey(main[i], sort.col);
           if (!(g in keys) || rk < keys[g]) keys[g] = rk;
         }
         var nodes = [main[i]];
@@ -1774,8 +1778,7 @@
         var pos = {};
         for (var o = 0; o < desired.length; o++) pos[desired[o]] = o;
         desired.sort(function (x, y) {
-          var kx = keys[x], ky = keys[y];
-          var c = sort.col === 'app' ? kx.localeCompare(ky) : (kx < ky ? -1 : kx > ky ? 1 : 0);
+          var c = rosterSortCmp(keys[x], keys[y]);
           return c ? sgn * c : pos[x] - pos[y];
         });
       }
