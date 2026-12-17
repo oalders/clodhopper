@@ -353,16 +353,28 @@ func (ag *aggregator) selfReported(entry string) bool {
 	return ag.selfSeen[entry]
 }
 
-// effectiveMachine resolves a ?machine= value naming this machine (our hostname,
-// or a peer entry currently hidden as a self-report) to the local hostname, so the
-// filter does not fall through to an empty board while the dropdown shows "all".
-// Other values pass through. Both overview() and shell() route the filter through
-// it, so the shell and the first poll agree.
+// effectiveMachine canonicalises a ?machine= value against the current valid
+// filter keys (those machines() returns), so the exact compare in filterOverview
+// and the <select> both match. A peer entry currently hidden as a self-report
+// maps to the local hostname; otherwise a value matching a key case-insensitively
+// returns that key's exact spelling, and one matching no key returns "" (no
+// filter, so the dropdown's "all" really shows every row rather than blanking the
+// board). Both overview() and shell() route the filter through it, so the shell
+// and the first poll agree. selfReported() and machines() each take ag.mu (called
+// only here, outside the lock).
 func (ag *aggregator) effectiveMachine(machine string) string {
-	if machine != "" && !strings.EqualFold(machine, ag.self) && ag.selfReported(machine) {
+	if machine == "" {
+		return ""
+	}
+	if ag.selfReported(machine) {
 		return ag.self
 	}
-	return machine
+	for _, m := range ag.machines() {
+		if strings.EqualFold(machine, m.Key) {
+			return m.Key
+		}
+	}
+	return ""
 }
 
 // machines lists the machines for the dropdown: the local machine first, then

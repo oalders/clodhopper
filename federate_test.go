@@ -1074,6 +1074,74 @@ func TestOverviewMachineFilterOnSelfEntryShowsLocal(t *testing.T) {
 	}
 }
 
+// flipCase toggles each letter's case (a digits-only entry is unchanged).
+func flipCase(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z':
+			return r - 32
+		case r >= 'A' && r <= 'Z':
+			return r + 32
+		}
+		return r
+	}, s)
+}
+
+// TestOverviewMachineFilterCanonicalises proves effectiveMachine canonicalises a
+// ?machine= value against the current valid keys: a case-differing key resolves to
+// its exact spelling, and an unknown name drops to "" (no filter, "all" shows every
+// row) instead of blanking the board. shell() and the /api/overview JSON agree.
+func TestOverviewMachineFilterCanonicalises(t *testing.T) {
+	now := time.Now()
+	local := []Agent{{SessionID: "L1", SourceApp: "a", Branch: "b", Status: statusWorking}}
+	peer := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{{SessionID: "P1", SourceApp: "a", Branch: "b", Status: statusWaiting}}})
+	ag := testAggregator([]string{peer}, local)
+	self := dashboardTitle()
+
+	cases := []struct {
+		name          string
+		machine       string
+		wantEffective string
+		wantRows      []string
+	}{
+		{"case-differing local hostname", flipCase(self), self, []string{"L1"}},
+		{"case-differing peer entry", flipCase(peer), peer, []string{"P1"}},
+		{"unknown name shows all", "nope", "", []string{"L1", "P1"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := ag.overview(context.Background(), tc.machine, "", "", 60, now)
+			got := make([]string, len(d.Rows))
+			for i, a := range d.Rows {
+				got[i] = a.SessionID
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tc.wantRows) {
+				t.Errorf("rows = %v; want %v", got, tc.wantRows)
+			}
+			if d.FilterMachine != tc.wantEffective {
+				t.Errorf("FilterMachine = %q; want %q", d.FilterMachine, tc.wantEffective)
+			}
+			if sh := ag.shell(tc.machine, "", "", 60); sh.FilterMachine != tc.wantEffective {
+				t.Errorf("shell FilterMachine = %q; want %q", sh.FilterMachine, tc.wantEffective)
+			}
+			r := httptest.NewRequest(http.MethodGet, "/api/overview?machine="+tc.machine, nil)
+			r.RemoteAddr, r.Host = "127.0.0.1:9", "127.0.0.1"
+			rec := httptest.NewRecorder()
+			handleOverviewState(rec, r, ag)
+			var resp struct {
+				Machine string `json:"machine"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode: %v\n%s", err, rec.Body.String())
+			}
+			if resp.Machine != tc.wantEffective {
+				t.Errorf("state JSON machine = %q; want %q", resp.Machine, tc.wantEffective)
+			}
+		})
+	}
+}
+
 // TestOverviewLocalBuildFailureStillRendersPeers proves a failed local roster
 // build becomes a notice for this machine while the peers' rows still render.
 func TestOverviewLocalBuildFailureStillRendersPeers(t *testing.T) {
