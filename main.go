@@ -5,6 +5,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -111,6 +112,8 @@ COMMANDS
     --enable-merge        turn on the roster's PR- and session-action buttons; these write to
                           your repos and are accepted only from loopback and Tailscale peers,
                           whatever --host says. Never run behind a proxy or port forward
+    --peers LIST          comma-separated host:port of other hoppers to merge into /overview
+                          (or CLODHOPPER_PEERS); empty disables the overview
 
   prune     delete events older than the retention window
     --days N              retention window in days (default 14, or CLODHOPPER_RETAIN_DAYS)
@@ -152,7 +155,8 @@ ENV
   CLODHOPPER_REFRESH_SECS          dashboard live-update poll cadence, 0 = off (default 5)
   CLODHOPPER_WAITING_RETAIN_HOURS  hours a waiting agent stays on the roster (default 720 = 30 days; evict via 'clodhopper end')
   CLODHOPPER_STALE_SHELL           how long a background shell runs, main agent quiet, before its row reads "shell stuck?" (default 2h; 0 = off)
-  CLODHOPPER_ALLOWED_HOSTS         comma-separated extra Host header values accepted by --enable-merge's endpoint (e.g. a Tailscale magicDNS name)
+  CLODHOPPER_ALLOWED_HOSTS         comma-separated extra Host header values accepted on every route (e.g. a Tailscale magicDNS name)
+  CLODHOPPER_PEERS                 comma-separated host[:port] of other hoppers (port defaults to 4555) to merge into /overview (overridden by --peers)
   CLODHOPPER_DEBUG                 write ingest errors to stderr (otherwise silent)
 `)
 }
@@ -216,6 +220,47 @@ func allowedHosts() []string {
 		}
 	}
 	return out
+}
+
+// defaultPeers reads CLODHOPPER_PEERS (comma-separated host or host:port) — other
+// hoppers whose rosters serve --peers merges into /overview. The --peers flag
+// overrides it. Entries are normalised (normalizePeers) before the server starts.
+func defaultPeers() []string {
+	return splitPeers(os.Getenv("CLODHOPPER_PEERS"))
+}
+
+// splitPeers splits a comma-separated peer list, trimming blanks.
+func splitPeers(v string) []string {
+	var out []string
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// normalizePeers returns peers as host:port, adding fallbackPort to an entry
+// without one (a peer's port is its own, not this server's --port). The overview
+// builds each peer's URL and Host header from the result; an empty host or a
+// non-numeric or out-of-range port is a startup error.
+func normalizePeers(peers []string) ([]string, error) {
+	out := make([]string, 0, len(peers))
+	for _, p := range peers {
+		host, port, err := net.SplitHostPort(p)
+		if err != nil {
+			// No port: a bare name, IPv4 or bracketed IPv6. A bare IPv6 stays ambiguous, so an error.
+			host, port = strings.TrimSuffix(strings.TrimPrefix(p, "["), "]"), strconv.Itoa(fallbackPort)
+			if strings.Contains(host, ":") != strings.HasPrefix(p, "[") {
+				return nil, fmt.Errorf("invalid --peers entry %q: want host or host:port", p)
+			}
+		}
+		if n, err := strconv.Atoi(port); host == "" || err != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("invalid --peers entry %q: want host or host:port", p)
+		}
+		out = append(out, net.JoinHostPort(host, port))
+	}
+	return out, nil
 }
 
 // defaultPort reads CLODHOPPER_PORT or returns the fallback.

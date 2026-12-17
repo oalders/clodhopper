@@ -31,18 +31,28 @@ import (
 //go:embed templates/dashboard.html
 var dashboardHTML string
 
-var dashboardTmpl = template.Must(
-	template.New("dashboard").Funcs(template.FuncMap{
+//go:embed templates/overview.html
+var overviewHTML string
+
+// dashboardTmpl is the set rendering both pages: the "dashboard" template is its
+// root (Execute renders /), and "overview" (the federated page, #279) is parsed
+// into the SAME set so it reuses the shared defines (styles, statuscell, cicell,
+// modelchip, typefilter, …). ExecuteTemplate picks the page.
+var dashboardTmpl = func() *template.Template {
+	t := template.Must(template.New("dashboard").Funcs(template.FuncMap{
 		"short":       shortID,
 		"shortTS":     shortTS,
 		"rowClass":    rowClass,
+		"ciClass":     ciClass,
 		"ciMarkSlots": ciMarkSlots,
 		"sessionCh":   sessionCh,
 		"blockChip":   func(a Agent, exec bool) blockChipView { return blockChipView{a, exec} },
 		"blockGroups": blockGroups,
 		"memSize":     memSize,
-	}).Parse(dashboardHTML),
-)
+	}).Parse(dashboardHTML))
+	template.Must(t.New("overview").Parse(overviewHTML))
+	return t // the root: dashboardTmpl.Execute renders /, ExecuteTemplate picks "overview"
+}()
 
 // blockGroup is one <optgroup> of the block picker: the rows of one app.
 type blockGroup struct {
@@ -151,6 +161,18 @@ func rowClass(a Agent) string {
 		classes = append(classes, "nested", "nest-"+strconv.Itoa(a.NestDepth))
 	}
 	return strings.Join(classes, " ")
+}
+
+// ciClass maps a CI verdict to its CSS class from the closed set of local verdicts,
+// so a peer-supplied value on the overview can never land in a class attribute. ""
+// and any unknown value become "none", matching the dashboard's former inline
+// {{ if .CI }}{{ .CI }}{{ else }}none{{ end }}, so / renders byte-for-byte the same.
+func ciClass(ci string) string {
+	switch ci {
+	case "green", "pending", "failing", "soft-failing", "ejected":
+		return ci
+	}
+	return "none"
 }
 
 // shortID trims a session UUID to a glanceable prefix for the roster.
@@ -338,6 +360,10 @@ type dashboardData struct {
 	Debug       bool // true when ?debug=1; renders the Activity + Recent-events diagnostics sections (off by default: the roster is the whole board)
 	// GHRateLimited is true while the ghGate holds gh lookups back, so the meta line can say why CI looks frozen.
 	GHRateLimited bool
+	// HasPeers is true when serve --peers is configured, so the shell shows the one
+	// plain link to /overview (and nothing when no peers). Set by handleDashboard,
+	// not buildDashboardData, so the poll partial (/api/state) never carries it.
+	HasPeers bool
 }
 
 // refreshOption is one entry in the auto-refresh interval dropdown.
@@ -460,15 +486,30 @@ func newServeConfigs(host string, panePeek bool, paneLines int, enableMerge bool
 // newServeMux registers the dashboard routes behind one middleware, so the
 // security headers and the Host allowlist cover every response — including the
 // catch-all 404 — rather than relying on each handler to remember them.
-func newServeMux(db *sql.DB, ci *cwdCache[ciResult], peek *peekConfig, act *actionConfig) http.Handler {
+func newServeMux(db *sql.DB, ci *cwdCache[ciResult], peek *peekConfig, act *actionConfig, ag *aggregator) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
-		handleDashboard(w, r, db, ci, peek, act)
+		handleDashboard(w, r, db, ci, peek, act, ag != nil)
 	})
+	// /api/roster is always on: it serves this machine's own board as JSON for an
+	// aggregator, Host allowlist only (the middleware below), no peer gate.
+	mux.HandleFunc("/api/roster", func(w http.ResponseWriter, r *http.Request) {
+		handleRoster(w, r, db, ci, peek, act)
+	})
+	// The overview and its poll endpoint exist only with --peers configured; both
+	// are gated to loopback/Tailscale (execPeerAllowed) in their handlers.
+	if ag != nil {
+		mux.HandleFunc("/overview", func(w http.ResponseWriter, r *http.Request) {
+			handleOverview(w, r, ag)
+		})
+		mux.HandleFunc("/api/overview", func(w http.ResponseWriter, r *http.Request) {
+			handleOverviewState(w, r, ag)
+		})
+	}
 	// JSON polling endpoint: the dashboard's JS hits this on the refresh interval
 	// and re-renders only when the returned signature changes.
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
@@ -505,7 +546,21 @@ func runServe(args []string) int {
 	panePeek := fs.Bool("pane-peek", false, "enable the live tmux pane peek (streams pane content to the dashboard; use only on a trusted network such as your tailnet)")
 	paneLines := fs.Int("pane-lines", paneLinesDefault, "lines shown in a pane peek (1..2000)")
 	enableMerge := fs.Bool("enable-merge", false, "enable PR-action buttons on the roster (merge-pr --squash/--admin/--close, gh pr ready, and session actions such as rebase via /kitchen-sink:git-rebase); writes to your repos — use only on a trusted network. Whatever the server is bound to, the actions that run commands are accepted only from loopback and Tailscale peers")
+	peers := fs.String("peers", "", "comma-separated host[:port] of other hoppers (port defaults to 4555) to merge into /overview (or CLODHOPPER_PEERS); empty disables the overview")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	// --peers wins over CLODHOPPER_PEERS; a malformed entry is a startup error.
+	peerList := defaultPeers()
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "peers" {
+			peerList = splitPeers(*peers)
+		}
+	})
+	peerList, err := normalizePeers(peerList)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "clodhopper serve:", err)
 		return 2
 	}
 
@@ -562,9 +617,16 @@ func runServe(args []string) int {
 	// it matters because --host 0.0.0.0 deliberately exposes this beyond loopback.
 	// WriteTimeout is left unset: a cold render can fan out several multi-second
 	// `gh` CI lookups, and cutting that off mid-response would corrupt the page.
+	var ag *aggregator
+	if len(peerList) > 0 {
+		ag = newAggregator(peerList, *host, act.allowedHosts, newFederateClient(), func(now time.Time) ([]Agent, error) {
+			rb, err := buildRoster(db, ci, peek, act, false, false, time.Duration(waitingRetainHours())*time.Hour, now)
+			return rb.agents, err
+		})
+	}
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           newServeMux(db, ci, peek, act),
+		Handler:           newServeMux(db, ci, peek, act, ag),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -1122,12 +1184,13 @@ func setSecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
 }
 
-func handleDashboard(w http.ResponseWriter, r *http.Request, db *sql.DB, ci *cwdCache[ciResult], peek *peekConfig, act *actionConfig) {
+func handleDashboard(w http.ResponseWriter, r *http.Request, db *sql.DB, ci *cwdCache[ciResult], peek *peekConfig, act *actionConfig, hasPeers bool) {
 	data, err := buildDashboardData(r, db, ci, peek, act)
 	if err != nil {
 		http.Error(w, "dashboard error", http.StatusInternalServerError)
 		return
 	}
+	data.HasPeers = hasPeers
 	// Render into a buffer, as handleState does: streaming to w meant a failed
 	// write (a client that reloaded mid-render) fell through to http.Error after
 	// the 200 was already sent — "superfluous response.WriteHeader".
@@ -1182,6 +1245,113 @@ var dashboardTitle = sync.OnceValue(func() string {
 	return "clodhopper"
 })
 
+// rosterBuild is the roster half of a dashboard render: the live agent rows
+// after enrichment, blocks, the merge-queue split and the ledger. buildRoster
+// produces it for the full dashboard, for /api/roster and for the overview's
+// own local rows, which differ only in the exec decision passed in.
+type rosterBuild struct {
+	agents    []Agent           // pre-split live rows (roster + queue + still-live merged/closed), after demotePendingCI
+	roster    []Agent           // the roster section
+	queued    []Agent           // the merge-queue section
+	ledger    []ledgerRow       // rows that left the queue, kept in its table
+	livePanes map[string]string // session id → its live pane, for the agent count and memory
+	mem       map[string]int64  // live pane → its process tree's KiB; nil when none is live
+	models    map[string]string // session id → raw model id, for the heading's tally
+	names     map[string]string // session id → Claude session name
+}
+
+// buildRoster lifts the row-building middle of a render out so /api/roster and
+// the overview's local rows share it with the dashboard. execOK is the exec
+// decision (act.enabled AND an allowed peer): only an exec render runs the
+// block-picker lookups (gh pr list, ps) and labels a pane block with its
+// foreground command. /api/roster and the overview always pass false, so they
+// expose no more than the dashboard shows a non-exec viewer. now is injected.
+func buildRoster(db *sql.DB, ci *cwdCache[ciResult], peek *peekConfig, act *actionConfig, execOK, peekRepos bool, waitingCap time.Duration, now time.Time) (rosterBuild, error) {
+	agents, err := agentRoster(db, waitingCap, staleShell(), now)
+	if err != nil {
+		return rosterBuild{}, fmt.Errorf("roster: %w", err)
+	}
+	// Before dropDeadPanes, whose paneLabel compares the handle against Worktree too.
+	setWorktrees(agents, peek.roots, now)
+	// Before enrichCI, so no CI is fetched for a row that will not render.
+	agents = dropDeadPanes(agents, peek.cache.panes(now))
+	// Not LiveTmux, which only peek sets: the count and memory cover every live pane.
+	livePanes := map[string]string{} // session id → its live pane
+	var mem map[string]int64
+	models := map[string]string{} // session id → its model id, for the heading's tally
+	for i, a := range agents {
+		models[a.SessionID] = a.Model
+		if a.TmuxPane != "" && peek.cache.live(a.TmuxPane, now) {
+			if mem == nil {
+				mem = peek.cache.mem(now)
+			}
+			livePanes[a.SessionID] = a.TmuxPane
+			agents[i].MemKB = mem[a.TmuxPane]
+		}
+	}
+	names := peek.names.get(peek.namesDir, now)
+	for i := range agents {
+		agents[i].ClaudeName = names[agents[i].SessionID]
+	}
+	blocks, err := listBlocks(db)
+	if err != nil {
+		return rosterBuild{}, fmt.Errorf("blocks: %w", err)
+	}
+	prBlocks, err := listPRBlocks(db)
+	if err != nil {
+		return rosterBuild{}, fmt.Errorf("pr blocks: %w", err)
+	}
+	paneBlocks, err := listPaneBlocks(db)
+	if err != nil {
+		return rosterBuild{}, fmt.Errorf("pane blocks: %w", err)
+	}
+	var finals *cwdCache[ciResult]
+	if act.ledger != nil {
+		finals = act.ledger.finals
+	}
+	// Only an exec peer's render may run gh pr list (the chip's tooltip, the picker's options).
+	var openPRs *cwdCache[[]openPR]
+	if execOK {
+		openPRs = act.openPRs
+	}
+	enrichCI(agents, peek.roots, ci, now)
+	suppressWatchedCI(agents, now)
+	// After dropDeadPanes (a blocker whose pane died counts as gone) and enrichCI
+	// (a merged/closed blocker's CIDone is known); before the split, since
+	// setAndForget reads statusBlocked. PR then pane blocks last: an earlier chip wins, the rest show as +N.
+	applyBlocks(agents, blocks)
+	applyPRBlocks(agents, prBlocks, finals, openPRs, now)
+	applyPaneBlocks(agents, paneBlocks, peek.cache, execOK, now)
+	// Before the split, so queued, ledgered and roster rows all keep their peek.
+	if peek.enabled {
+		for i := range agents {
+			agents[i].LiveTmux = agents[i].TmuxPane != "" && peek.cache.live(agents[i].TmuxPane, now)
+			// The GitHub owner/repo lookup execs `git remote get-url` per live pane
+			// and only feeds the peek footer's "PR #N" link, which /api/roster's wire
+			// never carries. Skip it when the caller does not render that (peekRepos
+			// false: the /api/roster and overview-local paths).
+			if agents[i].LiveTmux && peekRepos {
+				agents[i].Repo = peek.repos.get(agents[i].Cwd, now)
+			}
+		}
+	}
+	// splitQueued and demotePendingCI both key on CIQueue, so their order does not matter (#219).
+	roster, queued := splitQueued(agents, now)
+	act.ledger.adopt(roster, now) // a queue stay too brief for splitQueued to catch
+	act.ledger.record(queued, now)
+	// Before demotePendingCI, which relaxes every merged "needs you" row.
+	roster, ledger := act.ledger.carryOver(roster, queued, now)
+	demotePendingCI(agents)
+	if execOK {
+		setBlockPRs(roster, peek.repos, openPRs, now)
+		setBlockPanes(roster, agents, peek.cache, now)
+	}
+	return rosterBuild{
+		agents: agents, roster: roster, queued: queued, ledger: ledger,
+		livePanes: livePanes, mem: mem, models: models, names: names,
+	}, nil
+}
+
 func buildDashboardData(r *http.Request, db *sql.DB, ci *cwdCache[ciResult], peek *peekConfig, act *actionConfig) (dashboardData, error) {
 	q := r.URL.Query()
 	source := q.Get("source_app")
@@ -1222,82 +1392,14 @@ func buildDashboardData(r *http.Request, db *sql.DB, ci *cwdCache[ciResult], pee
 			windowDays = 0
 		}
 	}
-	agents, err := agentRoster(db, waitingCap, staleShell(), now)
-	if err != nil {
-		return dashboardData{}, fmt.Errorf("roster: %w", err)
-	}
-	// Before dropDeadPanes, whose paneLabel compares the handle against Worktree too.
-	setWorktrees(agents, peek.roots, now)
-	// Before enrichCI, so no CI is fetched for a row that will not render.
-	agents = dropDeadPanes(agents, peek.cache.panes(now))
-	// Not LiveTmux, which only peek sets: the count and memory cover every live pane.
-	livePanes := map[string]string{} // session id → its live pane
-	var mem map[string]int64
-	models := map[string]string{} // session id → its model id, for the heading's tally
-	for i, a := range agents {
-		models[a.SessionID] = a.Model
-		if a.TmuxPane != "" && peek.cache.live(a.TmuxPane, now) {
-			if mem == nil {
-				mem = peek.cache.mem(now)
-			}
-			livePanes[a.SessionID] = a.TmuxPane
-			agents[i].MemKB = mem[a.TmuxPane]
-		}
-	}
-	names := peek.names.get(peek.namesDir, now)
-	for i := range agents {
-		agents[i].ClaudeName = names[agents[i].SessionID]
-	}
-	blocks, err := listBlocks(db)
-	if err != nil {
-		return dashboardData{}, fmt.Errorf("blocks: %w", err)
-	}
-	prBlocks, err := listPRBlocks(db)
-	if err != nil {
-		return dashboardData{}, fmt.Errorf("pr blocks: %w", err)
-	}
-	paneBlocks, err := listPaneBlocks(db)
-	if err != nil {
-		return dashboardData{}, fmt.Errorf("pane blocks: %w", err)
-	}
-	var finals *cwdCache[ciResult]
-	if act.ledger != nil {
-		finals = act.ledger.finals
-	}
 	// Only an exec peer's render may run gh pr list (the chip's tooltip, the picker's options).
 	execOK := act.enabled && peerOK(r, act.bindHost, act.allowedHosts)
-	var openPRs *cwdCache[[]openPR]
-	if execOK {
-		openPRs = act.openPRs
+	rb, err := buildRoster(db, ci, peek, act, execOK, true, waitingCap, now)
+	if err != nil {
+		return dashboardData{}, err
 	}
-	enrichCI(agents, peek.roots, ci, now)
-	suppressWatchedCI(agents, now)
-	// After dropDeadPanes (a blocker whose pane died counts as gone) and enrichCI
-	// (a merged/closed blocker's CIDone is known); before the split, since
-	// setAndForget reads statusBlocked. PR then pane blocks last: an earlier chip wins, the rest show as +N.
-	applyBlocks(agents, blocks)
-	applyPRBlocks(agents, prBlocks, finals, openPRs, now)
-	applyPaneBlocks(agents, paneBlocks, peek.cache, execOK, now)
-	// Before the split, so queued, ledgered and roster rows all keep their peek.
-	if peek.enabled {
-		for i := range agents {
-			agents[i].LiveTmux = agents[i].TmuxPane != "" && peek.cache.live(agents[i].TmuxPane, now)
-			if agents[i].LiveTmux {
-				agents[i].Repo = peek.repos.get(agents[i].Cwd, now)
-			}
-		}
-	}
-	// splitQueued and demotePendingCI both key on CIQueue, so their order does not matter (#219).
-	roster, queued := splitQueued(agents, now)
-	act.ledger.adopt(roster, now) // a queue stay too brief for splitQueued to catch
-	act.ledger.record(queued, now)
-	// Before demotePendingCI, which relaxes every merged "needs you" row.
-	roster, ledger := act.ledger.carryOver(roster, queued, now)
-	demotePendingCI(agents)
-	if execOK {
-		setBlockPRs(roster, peek.repos, openPRs, now)
-		setBlockPanes(roster, agents, peek.cache, now)
-	}
+	agents, roster, queued, ledger := rb.agents, rb.roster, rb.queued, rb.ledger
+	livePanes, mem, models, names := rb.livePanes, rb.mem, rb.models, rb.names
 
 	// Live labels from dropDeadPanes, so activity rows match the roster's (#180).
 	labels := map[string]string{}

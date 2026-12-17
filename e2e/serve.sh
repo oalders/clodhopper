@@ -4,15 +4,17 @@
 # DB, no real tmux, no host CLODHOPPER_* config, and no write path unless the
 # second argument is --enable-merge, which also turns on --pane-peek (the
 # restart, swap, merge, session and block specs, which stub every /api/action
-# and /api/pane).
+# and /api/pane). --peers HOST:PORT instead makes it an aggregator over that
+# peer, still loopback-only (overview.spec.ts).
 #
-# usage: serve.sh PORT [--enable-merge]
+# usage: serve.sh PORT [--enable-merge | --peers HOST:PORT]
 set -eu
 
 case "${2-}" in
 '' | --enable-merge) ;;
+--peers) [ -n "${3-}" ] || exit 2 ;;
 *)
-	echo "usage: serve.sh PORT [--enable-merge]" >&2
+	echo "usage: serve.sh PORT [--enable-merge | --peers HOST:PORT]" >&2
 	exit 2
 	;;
 esac
@@ -62,7 +64,8 @@ chmod +x "$tmp/bin/ps"
 # Single-shot: landing.seen never resets and ledger.spec.ts dismisses the row, so that spec cannot retry.
 export CLODHOPPER_E2E_REPOS="$tmp/repos"
 mkdir -p "$CLODHOPPER_E2E_REPOS/queued" "$CLODHOPPER_E2E_REPOS/ejected" "$CLODHOPPER_E2E_REPOS/merged" "$CLODHOPPER_E2E_REPOS/queued-approval" "$CLODHOPPER_E2E_REPOS/draft-conflict"
-[ -z "${2-}" ] || mkdir "$CLODHOPPER_E2E_REPOS/landing"
+# Only merge mode seeds the ledger's landing row; --peers must not (it has no ledger).
+[ "${2-}" != --enable-merge ] || mkdir "$CLODHOPPER_E2E_REPOS/landing"
 cat >"$tmp/bin/gh" <<'STUB'
 #!/bin/sh
 # serve lists open PRs by --repo=, not from a worktree: draft-conflict's repo has two (block.spec.ts).
@@ -143,4 +146,7 @@ mkdir -p "$tmp/home/.claude/sessions"
 echo '{"sessionId":"e2e-needs-0000-1111-2222-333333333333","name":"fix-4265-a2 tighten the roster card for overlong session names"}' >"$tmp/home/.claude/sessions/9002.json"
 # Not exec'd, so the EXIT trap outlives serve and removes $tmp.
 # shellcheck disable=SC2086 # ${2-} is empty or exactly --enable-merge (checked above)
-HOME="$tmp/home" "$tmp/clodhopper" serve --host 127.0.0.1 --port "$1" ${2-} ${2:+--pane-peek}
+case "${2-}" in
+--peers) HOME="$tmp/home" "$tmp/clodhopper" serve --host 127.0.0.1 --port "$1" --peers "$3" ;;
+*) HOME="$tmp/home" "$tmp/clodhopper" serve --host 127.0.0.1 --port "$1" ${2-} ${2:+--pane-peek} ;;
+esac

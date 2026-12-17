@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ .Host }} overview</title>
+  {{ template "themehead" }}
+  <style>{{ template "styles" . }}</style>
+  <style>
+    /* Overview-only chrome. Everything else comes from the shared "styles" define,
+       so the roster, chips and layout match / exactly. */
+    .machinechip {
+      padding: 0 6px; border-radius: var(--radius-pill); font-size: var(--fs-xs);
+      white-space: nowrap; color: var(--text-2);
+      background: color-mix(in srgb, currentColor 14%, transparent);
+    }
+    td.link, th.link { text-align: center; }
+    td.link a { color: var(--text-2); text-decoration: none; font-size: var(--fs-md); }
+    /* The shared .modelchip trails a session name and so carries margin-left: 6px;
+       here it leads its own cell, where that margin only eats the column. */
+    td[data-label="model"] .modelchip { margin-left: 0; }
+    /* The shared table.roster min-width reads --sess-w, which only / sets (inline on
+       its table), so here it is invalid and the table could shrink below its columns.
+       Own sum: the fixed cols in the colgroup (14+28+30+14+15+8+5 = 114ch), --ci-w,
+       and 24ch for "doing", the one col without a width. Keep in step with the colgroup. */
+    @media (min-width: 641px) {
+      table.roster { min-width: calc(138ch + var(--ci-w)); }
+    }
+    td.link a:hover { color: var(--brand); }
+    .ck-notices { margin: 0 0 12px; display: flex; flex-direction: column; gap: 4px; }
+    .ck-notices .notice {
+      font-size: var(--fs-sm); color: var(--pending);
+      padding: 4px 8px; border-radius: var(--radius-sm);
+      background: color-mix(in srgb, var(--pending) 12%, transparent);
+    }
+    .ck-empty { color: var(--text-2); font-size: var(--fs-sm); margin: 0; }
+    /* The Claude session name, trailing the branch. Plain text: no copy affordance. */
+    .claudename { margin-left: 6px; color: var(--text-2); font-size: var(--fs-xs); }
+    /* "last check failed" appended to the meta line when a poll fails; cleared on the next good one. */
+    .ck-meta .ck-pollfail { color: var(--pending); }
+    /* The shared phone card grid places status/idle/ci/branch/doing on rows 1-3 and
+       app on row 4 (cols 1-2); these three cells exist only here and would
+       otherwise auto-place into whatever gap is left. */
+    @media (max-width: 640px) {
+      table.roster td[data-label="machine"] { grid-area: 4 / 3; }
+      table.roster td[data-label="model"]   { grid-area: 4 / 4; justify-self: end; }
+      table.roster td.link { grid-area: 5 / 1 / auto / 5; justify-self: end; padding: 0; }
+      /* A 44px touch target; the row it sits on is otherwise empty. */
+      td.link a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+      /* Both are auto tracks: a long hostname:port must not widen the card. The chip
+         (title carries the full label) ellipsizes; the model pill stays whole. */
+      table.roster td[data-label="machine"] { max-width: 8rem; overflow: hidden; }
+      .machinechip { display: inline-block; max-width: 100%; vertical-align: bottom; overflow: hidden; text-overflow: ellipsis; }
+      /* A select sizes to its longest option (a branch name can be 700px wide): cap each
+         field at the viewport and let the select truncate its shown value. */
+      .ck-field, .ck-selectbox, .ck-filters select { min-width: 0; max-width: 100%; }
+      .ck-filters select { text-overflow: ellipsis; }
+    }
+  </style>
+</head>
+<body data-refresh="{{ .RefreshSecs }}" data-signature="{{ .Signature }}">
+  <header class="ck-header">
+    <div class="ck-brand">
+      <span class="ck-prompt">$</span>
+      <h1 class="ck-wordmark">clod<span class="acct">hopper</span></h1>
+      <span class="ck-cursor" aria-hidden="true"></span>
+      <span class="ck-tagline">overview</span>
+    </div>
+    <div class="ck-headright">
+      <a class="ck-btn" href="/" title="this machine's own board">board</a>
+    </div>
+  </header>
+
+  <form method="get" id="ck-filters" class="ck-filters">
+    <span class="ck-field">
+      <label for="machine">machine</label>
+      <span class="ck-selectbox">
+        <select name="machine" id="machine" onchange="this.form.submit()">
+          <option value="">all</option>
+          {{ range .Machines }}<option value="{{ .Key }}" {{ if eq .Key $.FilterMachine }}selected{{ end }}>{{ .Label }}</option>{{ end }}
+        </select>
+        <span class="ck-caret" aria-hidden="true">▼</span>
+      </span>
+    </span>
+    <span class="ck-field">
+      <label for="source_app">source_app</label>
+      <span class="ck-selectbox">
+        <select name="source_app" id="source_app" onchange="this.form.submit()">
+          <option value="">all</option>
+          {{ if .FilterSource }}<option value="{{ .FilterSource }}" selected>{{ .FilterSource }}</option>{{ end }}
+        </select>
+        <span class="ck-caret" aria-hidden="true">▼</span>
+      </span>
+    </span>
+    <span class="ck-field">
+      <label for="branch">branch</label>
+      <span class="ck-selectbox">
+        <select name="branch" id="branch" onchange="this.form.submit()">
+          <option value="">all</option>
+          {{ if .FilterBranch }}<option value="{{ .FilterBranch }}" selected>{{ .FilterBranch }}</option>{{ end }}
+        </select>
+        <span class="ck-caret" aria-hidden="true">▼</span>
+      </span>
+    </span>
+    <button type="submit" class="ck-btn ck-btn-primary">filter</button>
+    <span class="ck-spring"></span>
+    <span class="ck-field">
+      <label for="refresh">auto-refresh</label>
+      <span class="ck-selectbox">
+        <select name="refresh" id="refresh" onchange="this.form.submit()">
+          {{ range .RefreshOptions }}<option value="{{ .Secs }}" {{ if .Selected }}selected{{ end }}>{{ .Label }}</option>{{ end }}
+        </select>
+        <span class="ck-caret" aria-hidden="true">▼</span>
+      </span>
+    </span>
+  </form>
+
+  <!-- Outside #content so a poll swap keeps the term and the focus. -->
+  <div class="ck-qbar">
+    <input type="search" id="ck-q" class="ck-q" placeholder="filter rows ( / )" title="show only roster rows containing this text (Esc clears)" autocomplete="off" spellcheck="false">
+    <button type="button" id="ck-qclear" class="ck-btn ck-qclear" title="clear the filter">×</button>
+    <span id="ck-qcount" class="ck-qcount"></span>
+    <span id="ck-qnone" class="ck-qnone" hidden></span>
+  </div>
+
+  <main id="content">{{ template "overviewcontent" . }}</main>
+
+  <footer class="ck-footer">
+    clodhopper · overview · read-only · <span class="host">{{ .Host }}</span> — best-effort, like everything else here.
+  </footer>
+
+  <script>
+  // The overview has its own small poller, deliberately separate from /'s: it has
+  // no actions, peeks or pinned sort to carry across a swap, so a plain innerHTML
+  // replace of #content is safe. It polls /api/overview (which fans out to the
+  // peers) and swaps only when the merged view's signature changes.
+  (function () {
+    var content = document.getElementById('content');
+    var refresh = parseInt(document.body.dataset.refresh, 10) || 0;
+    var sig = document.body.dataset.signature || '';
+    var inFlight = false;
+
+    function fmtIdle(s) {
+      if (s < 60) return s + 's';
+      if (s < 3600) return Math.floor(s / 60) + 'm';
+      return Math.floor(s / 3600) + 'h';
+    }
+    // Tick each idle cell from its absolute timestamp, in place — no swap needed.
+    function tickIdle() {
+      var now = Date.now() / 1000;
+      var cells = content.querySelectorAll('[data-since]');
+      for (var i = 0; i < cells.length; i++) {
+        var since = parseFloat(cells[i].getAttribute('data-since'));
+        if (!isNaN(since)) cells[i].textContent = fmtIdle(Math.max(0, Math.floor(now - since)));
+      }
+    }
+
+    // Rebuild a filter <select>'s options from the poll's value list, preserving
+    // the current selection (the server keeps a filtered-away value in the list so
+    // it stays selectable). Skipped while the control has focus so an open dropdown
+    // is not yanked shut mid-choice.
+    function fillSelect(id, values) {
+      var sel = document.getElementById(id);
+      if (!sel || sel === document.activeElement) return;
+      var prev = sel.value;
+      while (sel.options.length > 1) sel.remove(1); // keep the leading "all"
+      for (var i = 0; i < (values || []).length; i++) {
+        var o = document.createElement('option');
+        o.value = values[i];
+        o.textContent = values[i];
+        sel.appendChild(o);
+      }
+      sel.value = prev;
+    }
+
+    // The machine select carries distinct value/label pairs (a peer entry vs its
+    // reported host), unlike source_app/branch, so it refills from objects. The
+    // self entry is only learned on the first poll, so this is what drops it from
+    // the dropdown without a reload. Same focus/selection guard as fillSelect.
+    function fillMachineSelect(machines, selected) {
+      var sel = document.getElementById('machine');
+      if (!sel || sel === document.activeElement) return;
+      var want = (selected != null) ? selected : sel.value;
+      while (sel.options.length > 1) sel.remove(1); // keep the leading "all"
+      for (var i = 0; i < (machines || []).length; i++) {
+        var o = document.createElement('option');
+        o.value = machines[i].value;
+        o.textContent = machines[i].label;
+        sel.appendChild(o);
+      }
+      sel.value = want;
+      if (sel.selectedIndex < 0) sel.selectedIndex = 0; // value gone (e.g. a self entry just dropped) → fall back to "all"
+    }
+
+    function applyFilter() {
+      try { if (window.__ckQFilter) window.__ckQFilter(); } catch (e) {}
+    }
+
+    // Mark the meta line (which lives inside the swapped region) when a poll
+    // fails, so the stale rows below it do not look live. A good poll clears it,
+    // swap or no swap, so the state never sticks past a recovered poll.
+    function markPollFailed(failed) {
+      var meta = content.querySelector('.ck-meta');
+      if (!meta) return;
+      var warn = meta.querySelector('.ck-pollfail');
+      if (failed) {
+        if (!warn) {
+          warn = document.createElement('span');
+          warn.className = 'ck-pollfail';
+          warn.textContent = ' · last check failed';
+          meta.appendChild(warn);
+        }
+      } else if (warn) {
+        warn.remove();
+      }
+      // If the first poll never succeeded the shell still shows "loading…"; a
+      // failed poll reroutes that line so it does not promise a load forever.
+      var empty = content.querySelector('.ck-empty[data-loading]');
+      if (empty && failed) empty.textContent = 'overview could not be loaded yet';
+    }
+
+    function poll() {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
+      fetch('/api/overview' + location.search, { headers: { 'Accept': 'application/json' } })
+        .then(function (r) { if (!r.ok) throw new Error('poll status ' + r.status); return r.json(); })
+        .then(function (d) {
+          markPollFailed(false); // a good answer clears any prior failure marker
+          fillMachineSelect(d.machines, d.machine);
+          fillSelect('source_app', d.sources);
+          fillSelect('branch', d.branches);
+          if (d.signature !== sig) {
+            sig = d.signature;
+            document.body.dataset.signature = sig;
+            content.innerHTML = d.html;
+            tickIdle();
+            applyFilter(); // re-hide rows the text filter excludes, post-swap
+          }
+        })
+        .catch(function () { markPollFailed(true); }) // keep the stale rows, flag the meta line
+        .then(function () { inFlight = false; });
+    }
+
+    // First fill is unconditional, even with auto-refresh off, so the shell's empty
+    // roster is replaced by the merged one as soon as the peers answer.
+    poll();
+    if (refresh > 0) setInterval(poll, refresh * 1000);
+    // Local idle counters tick every second regardless of the poll cadence.
+    setInterval(tickIdle, 1000);
+    // Skip polling while the tab is hidden; catch up once with a single poll when
+    // it becomes visible again.
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) poll();
+    });
+  })();
+  </script>
+  <script>
+  {{ template "typefilter" }}
+  </script>
+</body>
+</html>
+
+{{/* overviewcontent is the swapped region the poller replaces: the merged-roster
+     heading, the unreachable-peer notices and the roster table. It reuses the
+     dashboard's cell defines (branchcellroster/statuscell/cicell/modelchip), and
+     every CSS class comes from a closed-set helper (ciClass, rowClass) or a local
+     flag, so a peer-supplied string is only ever escaped text, never a class. */}}
+{{ define "overviewcontent" }}
+  <div class="ck-meta">
+    {{ if .RefreshSecs }}<span class="live">live</span> · checks every {{ .RefreshSecs }}s{{ else }}auto-refresh off{{ end }}
+  </div>
+
+  <section class="ck-card">
+    <div class="ck-cardhead">
+      <h2>{{ .AgentCount }} agent{{ if ne .AgentCount 1 }}s{{ end }} across {{ .MachineCount }} machine{{ if ne .MachineCount 1 }}s{{ end }}</h2>
+    </div>
+
+    {{ if .Notices }}
+    <div class="ck-notices">
+      {{ range .Notices }}<div class="notice">⚠ {{ if .Local }}{{ .Entry }}: {{ .Reason }}{{ else }}{{ .Entry }} unreachable ({{ .Reason }}), last seen {{ .LastSeen }}{{ end }}</div>{{ end }}
+    </div>
+    {{ end }}
+
+    {{ if .Rows }}
+    <div class="ck-tablewrap">
+    <table class="roster ci-m{{ ciMarkSlots .Rows }}">
+      <colgroup>
+        <col style="width: 14ch"><col style="width: 28ch"><col style="width: 30ch"><col style="width: 14ch"><col style="width: 15ch"><col><col style="width: var(--ci-w)"><col style="width: 8ch"><col style="width: 5ch">
+      </colgroup>
+      <thead>
+        <tr><th>app</th><th>branch</th><th>status</th><th>machine</th><th>model</th><th>doing</th><th class="ci">CI</th><th>idle</th><th class="link"></th></tr>
+      </thead>
+      <tbody>
+        {{ range .Rows }}
+        <tr data-group="{{ .GroupKey }}"{{ if .SessionID }} id="row-{{ .SessionID }}"{{ end }}{{ with rowClass . }} class="{{ . }}"{{ end }}>
+          <td data-label="app">{{ .SourceApp }}</td>
+          {{ template "branchcelloverview" . }}
+          {{ template "statuscell" (blockChip . false) }}
+          <td data-label="machine"><span class="machinechip" title="{{ .MachineLabel }}">{{ .MachineLabel }}</span></td>
+          <td data-label="model">{{ if .ModelLabel }}{{ template "modelchip" . }}{{ else }}<span aria-hidden="true">—</span>{{ end }}</td>
+          <td class="summary" data-label="doing">{{ if .Doing }}{{ if .DoingActive }}{{ .Doing }}{{ else }}<em title="last completed">{{ .Doing }}</em>{{ end }}{{ else }}—{{ end }}</td>
+          {{ template "cicell" . }}
+          <td class="idle" data-label="idle" data-since="{{ .IdleSince }}">{{ .Idle }}</td>
+          <td class="link" data-label="board"><a href="{{ .MachineLink }}" target="_blank" rel="noopener noreferrer" title="open {{ .MachineLabel }}'s board" aria-label="open {{ .MachineLabel }}'s board (opens in a new tab)">↗</a></td>
+        </tr>
+        {{ end }}
+      </tbody>
+    </table>
+    </div>
+    {{ else if .Loading }}
+    <p class="ck-empty" data-loading="1">loading…</p>
+    {{ else }}
+    <p class="ck-empty">No agents on any machine.</p>
+    {{ end }}
+  </section>
+{{ end }}
+
+{{/* branchcelloverview is the overview's branch cell. It shows the same branch,
+     worktree and branch-guess as branchcellroster, but never the Cwd
+     click-to-copy button or the Claude-name copy affordance: the overview ships
+     no clipboard handler, so those would be inert. Local rows take the wire
+     round-trip (see overview()), so they reach this with no Cwd either; both
+     kinds of row render identically here. The Claude name shows as plain text. */}}
+{{ define "branchcelloverview" }}<td class="branch" data-label="branch">{{ template "branchinnerroster" . }}{{ if .TmuxSession }}<span class="tmuxname">{{ .TmuxSession }}</span>{{ end }}{{ with .ClaudeName }}<span class="claudename" title="{{ . }}">{{ . }}</span>{{ end }}</td>{{ end }}

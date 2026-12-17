@@ -4,21 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{.Host}}</title>
-  <!-- Favicon: the logo's terracotta "$" on the dark backdrop, inlined as an SVG
-       data URI so the single binary stays self-contained (no extra asset route). -->
-  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iNiIgZmlsbD0iIzBkMTExNyIvPjx0ZXh0IHg9IjE2IiB5PSIyNCIgZm9udC1mYW1pbHk9InVpLW1vbm9zcGFjZSxTRk1vbm8tUmVndWxhcixNZW5sbyxDb25zb2xhcyxtb25vc3BhY2UiIGZvbnQtc2l6ZT0iMjYiIGZvbnQtd2VpZ2h0PSI3MDAiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiNkMjgxNGUiPiQ8L3RleHQ+PC9zdmc+">
-  <!-- Set the saved theme before first paint so there is no light/dark flash.
-       Default is dark (the design system's default); a user choice in
-       localStorage wins. Wrapped in try/catch because storage can throw. -->
-  <script>
-    (function () {
-      try {
-        var t = localStorage.getItem('ch-theme');
-        if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
-      } catch (e) {}
-    })();
-  </script>
-  <style>
+  {{ template "themehead" }}
+  <style>{{ template "styles" . }}</style>
+</head>
+{{ define "styles" }}
     /* The UA `[hidden] { display: none }` rule is weaker than ANY author `display`
        rule regardless of specificity — origin outranks specificity — so the mobile
        `tr { display: flex }` card layout below silently defeats it, leaving a
@@ -869,8 +858,23 @@
       .ck-cursor, .status.working .ck-dot { animation: none; }
       * { transition: none !important; }
     }
-  </style>
-</head>
+{{ end }}
+{{/* Shared <head> bits both pages carry: the inlined favicon and the before-paint
+     theme restore. No template fields, so the overview includes it the same way. */}}
+{{ define "themehead" }}<!-- Favicon: the logo's terracotta "$" on the dark backdrop, inlined as an SVG
+       data URI so the single binary stays self-contained (no extra asset route). -->
+  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iNiIgZmlsbD0iIzBkMTExNyIvPjx0ZXh0IHg9IjE2IiB5PSIyNCIgZm9udC1mYW1pbHk9InVpLW1vbm9zcGFjZSxTRk1vbm8tUmVndWxhcixNZW5sbyxDb25zb2xhcyxtb25vc3BhY2UiIGZvbnQtc2l6ZT0iMjYiIGZvbnQtd2VpZ2h0PSI3MDAiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiNkMjgxNGUiPiQ8L3RleHQ+PC9zdmc+">
+  <!-- Set the saved theme before first paint so there is no light/dark flash.
+       Default is dark (the design system's default); a user choice in
+       localStorage wins. Wrapped in try/catch because storage can throw. -->
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('ch-theme');
+        if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    })();
+  </script>{{ end }}
 <body data-refresh="{{ .RefreshSecs }}" data-signature="{{ .Signature }}"{{ if .ExecEnabled }} data-csrf="{{ .CSRFToken }}"{{ end }}>
   <header class="ck-header">
     <div class="ck-brand">
@@ -880,6 +884,7 @@
       <span class="ck-tagline">dashboard</span>
     </div>
     <div class="ck-headright">
+      {{ if .HasPeers }}<a class="ck-btn" href="/overview" title="merged roster across every configured machine">overview</a>{{ end }}
       <button type="button" id="ck-filtersbtn" class="ck-btn" aria-controls="ck-filters">filters <span id="ck-fbadge" class="ck-fbadge"></span></button>
       <button type="button" id="ck-debug" class="ck-btn" aria-pressed="false" title="show the Activity + Recent-events diagnostics">debug</button>
       <button type="button" id="ck-pin" class="ck-btn" aria-pressed="false" title="freeze the roster's group order so a row can't re-sort away while you act on it — data still updates live">pin order</button>
@@ -1494,6 +1499,7 @@
     });
   })();
 
+  {{ define "typefilter" }}
   // Repair group-start: it marks the first VISIBLE row of each group except the
   // very first, so it is position-derived and wrong after a pin reorder or a row
   // filter. Recompute exactly from data-group; leave `grouped` (membership) alone.
@@ -1610,6 +1616,9 @@
     window.__ckQFilter = apply;
     save();
   })();
+  {{ end }}
+
+  {{ template "typefilter" }}
 
   // Pin order: freeze the roster's GROUP order so a fresh event can't float a
   // group to the top and slide a row out from under the cursor while you reach
@@ -3175,10 +3184,25 @@
      the cell's contents for assistive tech instead of composing with them. */}}
 {{ define "branchcellroster" }}<td class="branch" data-label="branch">{{ if .NestDepth }}<span class="nestmark" aria-hidden="true">└─</span>{{ end }}{{ if .Cwd }}<button type="button" class="copycwd" data-session="{{ .SessionID }}" data-cwd="{{ .Cwd }}" title="{{ .Cwd }}" aria-label="{{ if .Branch }}{{ .Branch }}{{ with .Worktree }}, worktree directory {{ . }}{{ end }}{{ else if .BranchGuess }}worktree directory {{ .BranchGuess }} (branch name unknown){{ else }}no branch{{ end }}{{ if .Rebasing }} (mid-rebase){{ end }}{{ if .Grouped }} (cluster){{ end }} — copy worktree path {{ .Cwd }}">{{ template "branchinnerroster" . }}<span class="copytail"><span class="copyicon" aria-hidden="true">⧉</span>{{ template "claudetag" . }}</span></button>{{ else }}{{ template "branchinner" . }}{{ if .Grouped }}<span class="ck-sr"> (cluster)</span>{{ end }}{{ end }}{{ if .TmuxSession }}<span class="tmuxname"><span class="ck-sr">session </span>{{ .TmuxSession }}</span>{{ end }}{{ if not .Cwd }}{{ template "claudetag" . }}{{ end }}</td>{{ end }}
 
+{{/* cicell is the roster's CI column, shared by / and the federated overview.
+     The class comes through ciClass (a closed set) so a peer-supplied CI verdict
+     can never land in the class attribute. On / a queued row is split out before
+     render, so .CIQueue is always empty and the else branch renders byte-for-byte
+     the former inline markup; the overview keeps queued rows and shows the queue
+     pill for them. */}}
+{{ define "cicell" }}<td data-label="CI" class="ci {{ ciClass .CI }}">{{ if .CIQueue }}<span class="ci-main"><span class="cibadge queue{{ if eq .CIQueue "queue-failing" }} failing{{ end }}{{ if .CIQueueStuck }} stuck{{ end }}" aria-hidden="true">{{ .CIQueuePos }}</span></span>{{ else }}<span class="ci-main">{{ if and (eq .CI "green") .CIPasses }}<span class="cibadge ok" role="img" aria-label="CI passing, {{ .CIPasses }} passed" title="{{ .CIPasses }} passed">{{ .CIPasses }}</span>{{ else if eq .CI "green" }}<span role="img" aria-label="CI passing">🟢</span>{{ else if eq .CI "pending" }}<span role="img" aria-label="CI pending">🟡</span>{{ else if eq .CI "failing" }}<span class="cibadge fail" role="img" aria-label="CI failing, {{ .CIFails }} failed" title="{{ .CIFails }} failed">{{ .CIFails }}</span>{{ else if eq .CI "soft-failing" }}<span class="cibadge soft" role="img" aria-label="non-required check failing, {{ .CIFails }} failed" title="{{ .CIFails }} non-required failed">{{ .CIFails }}</span>{{ else if eq .CI "ejected" }}<span class="cibadge fail" role="img" aria-label="removed from merge queue{{ if .CIQueueReason }}: {{ .CIQueueReason }}{{ end }}" title="removed from merge queue{{ if .CIQueueReason }}: {{ .CIQueueReason }}{{ end }}">⏏</span>{{ else if .CIDone }}<span aria-hidden="true">—</span>{{ else }}<span role="img" aria-label="no CI">—</span>{{ end }}</span>{{ end }}<span class="ci-marks">{{ if .CIConflict }}<span role="img" aria-label="merge conflict with base" title="merge conflict with base">🔀</span>{{ end }}{{ if .CIDraft }}<span class="cibadge draft" role="img" aria-label="draft pull request" title="draft pull request">draft</span>{{ end }}{{ if .CIDone }}<span class="cibadge done" role="img" aria-label="pull request {{ .CIDone }}" title="pull request {{ .CIDone }}">{{ .CIDone }}</span>{{ end }}</span></td>{{ end }}
+
+{{/* statuscell is the roster's status column, shared by / and the overview. It
+     takes a blockChipView so it carries the exec flag for the ✕; every status
+     class comes from a closed set of eq comparisons, so a peer-supplied Status
+     escapes as text and never reaches the class attribute. */}}
+{{ define "statuscell" }}<td data-label="status" data-rank="{{ .StatusRank }}" class="status {{ if eq .Status "waiting for you" }}waiting{{ else if eq .Status "needs approval" }}approval{{ else if eq .Status "needs input" }}input{{ else if or (eq .Status "needs you") (eq .Status "shell stuck?") }}needs{{ else if or (eq .Status "waiting") (eq .Status "waiting on agents") (eq .Status "blocked") }}background{{ else if eq .Status "working" }}working{{ else if eq .Status "idle" }}idle{{ else if eq .Status "ended" }}ended{{ end }}">{{ $stuck := eq .Status "shell stuck?" }}<span class="ck-badge"{{ if .ShellCmd }} title="{{ .ShellCmd }}{{ with .WaitingOnDetail }} ({{ . }}){{ end }}"{{ else if .WaitingOnDetail }} title="{{ .WaitingOnDetail }}"{{ end }}><span class="ck-dot"></span>{{ if or $stuck (eq .Status "waiting on agents") }}{{ if not $stuck }}waiting on {{ end }}{{ .WaitingOn }}{{ if .WaitingOnDetail }}<span class="ck-sr"> ({{ .WaitingOnDetail }})</span>{{ end }} <span aria-hidden="true">·</span> <span class="ck-sr">running </span><span data-since="{{ .SubagentSince }}">{{ .SubagentAge }}</span>{{ if $stuck }} <span aria-hidden="true">·</span> stuck?{{ end }}{{ else }}{{ .Status }}{{ end }}</span>{{ template "blockchip" . }}</td>{{ end }}
+
 {{/* launcher marks how the session was started (#152) in its own unheaded
      column between CI and branch: 🔒 for the nono sandbox, 🤖 for plain claude. */}}
+{{/* A session block with no BlockedOnSession (the overview carries none) is a plain label: the button would be inert there. */}}
 {{/* blockchip takes a blockChipView: the ✕ needs ExecEnabled, which a define cannot read off $. */}}
-{{ define "blockchip" }}{{ if .BlockedOn }}<span class="blockchip">{{ if .BlockedOnPR.Number }}<a class="blockpr" href="https://github.com/{{ .BlockedOnRepo }}/pull/{{ .BlockedOnPR.Number }}" target="_blank" rel="noopener noreferrer" title="{{ with .BlockedOnPR.Title }}{{ . }}{{ with $.BlockedOnPR.Author }} by {{ . }}{{ end }}{{ else }}blocked on {{ .BlockedOnRepo }}#{{ .BlockedOnPR.Number }}{{ end }}">{{ .BlockedOn }}</a>{{ else if .BlockedOnPane }}<span class="blockpane" title="blocked on tmux pane {{ .BlockedOnPane }} while it runs a command">{{ .BlockedOn }}</span>{{ else }}<button type="button" class="blockjump" data-jump="{{ .BlockedOnSession }}" aria-label="blocked on {{ .BlockedOn }}" title="blocked on {{ .BlockedOn }}: show that row">{{ .BlockedOn }}</button>{{ end }}{{ with .BlockedAlso }}<span class="blockmore" title="also blocked on {{ range $i, $l := . }}{{ if $i }}, {{ end }}{{ $l }}{{ end }}">+{{ len . }}</span>{{ end }}{{ if and .Exec .SessionID }}<span class="actgroup unblockform" data-session="{{ .SessionID }}"><button type="button" class="pract" data-action="unblock" data-noconfirm="true" aria-label="unblock{{ if .Branch }} {{ .Branch }}{{ end }} from {{ .BlockedOn }}" title="{{ if .BlockedAlso }}clear all blocks{{ else }}clear this block{{ end }}">✕</button><span class="actmsg"></span></span>{{ end }}</span>{{ end }}{{ end }}
+{{ define "blockchip" }}{{ if .BlockedOn }}<span class="blockchip">{{ if .BlockedOnPR.Number }}<a class="blockpr" href="https://github.com/{{ .BlockedOnRepo }}/pull/{{ .BlockedOnPR.Number }}" target="_blank" rel="noopener noreferrer" title="{{ with .BlockedOnPR.Title }}{{ . }}{{ with $.BlockedOnPR.Author }} by {{ . }}{{ end }}{{ else }}blocked on {{ .BlockedOnRepo }}#{{ .BlockedOnPR.Number }}{{ end }}">{{ .BlockedOn }}</a>{{ else if .BlockedOnPane }}<span class="blockpane" title="blocked on tmux pane {{ .BlockedOnPane }} while it runs a command">{{ .BlockedOn }}</span>{{ else if .BlockedOnSession }}<button type="button" class="blockjump" data-jump="{{ .BlockedOnSession }}" aria-label="blocked on {{ .BlockedOn }}" title="blocked on {{ .BlockedOn }}: show that row">{{ .BlockedOn }}</button>{{ else }}<span title="blocked on {{ .BlockedOn }}">{{ .BlockedOn }}</span>{{ end }}{{ with .BlockedAlso }}<span class="blockmore" title="also blocked on {{ range $i, $l := . }}{{ if $i }}, {{ end }}{{ $l }}{{ end }}">+{{ len . }}</span>{{ end }}{{ if and .Exec .SessionID }}<span class="actgroup unblockform" data-session="{{ .SessionID }}"><button type="button" class="pract" data-action="unblock" data-noconfirm="true" aria-label="unblock{{ if .Branch }} {{ .Branch }}{{ end }} from {{ .BlockedOn }}" title="{{ if .BlockedAlso }}clear all blocks{{ else }}clear this block{{ end }}">✕</button><span class="actmsg"></span></span>{{ end }}</span>{{ end }}{{ end }}
 
 {{ define "launcher" }}<td class="launcher" data-label="launcher">{{ if eq .Launcher "nono" }}<span role="img" aria-label="nono sandbox" title="launched in the nono sandbox">🔒</span>{{ else if eq .Launcher "claude" }}<span role="img" aria-label="plain claude" title="launched as plain claude">🤖</span>{{ end }}</td>{{ end }}
 
@@ -3209,11 +3233,11 @@
       <tbody>
         {{ range .Agents }}
         <tr data-group="{{ .GroupKey }}"{{ if .SessionID }} id="row-{{ .SessionID }}"{{ end }}{{ with rowClass . }} class="{{ . }}"{{ end }}>
-          <td data-label="CI" class="ci {{ if .CI }}{{ .CI }}{{ else }}none{{ end }}"><span class="ci-main">{{ if and (eq .CI "green") .CIPasses }}<span class="cibadge ok" role="img" aria-label="CI passing, {{ .CIPasses }} passed" title="{{ .CIPasses }} passed">{{ .CIPasses }}</span>{{ else if eq .CI "green" }}<span role="img" aria-label="CI passing">🟢</span>{{ else if eq .CI "pending" }}<span role="img" aria-label="CI pending">🟡</span>{{ else if eq .CI "failing" }}<span class="cibadge fail" role="img" aria-label="CI failing, {{ .CIFails }} failed" title="{{ .CIFails }} failed">{{ .CIFails }}</span>{{ else if eq .CI "soft-failing" }}<span class="cibadge soft" role="img" aria-label="non-required check failing, {{ .CIFails }} failed" title="{{ .CIFails }} non-required failed">{{ .CIFails }}</span>{{ else if eq .CI "ejected" }}<span class="cibadge fail" role="img" aria-label="removed from merge queue{{ if .CIQueueReason }}: {{ .CIQueueReason }}{{ end }}" title="removed from merge queue{{ if .CIQueueReason }}: {{ .CIQueueReason }}{{ end }}">⏏</span>{{ else if .CIDone }}<span aria-hidden="true">—</span>{{ else }}<span role="img" aria-label="no CI">—</span>{{ end }}</span><span class="ci-marks">{{ if .CIConflict }}<span role="img" aria-label="merge conflict with base" title="merge conflict with base">🔀</span>{{ end }}{{ if .CIDraft }}<span class="cibadge draft" role="img" aria-label="draft pull request" title="draft pull request">draft</span>{{ end }}{{ if .CIDone }}<span class="cibadge done" role="img" aria-label="pull request {{ .CIDone }}" title="pull request {{ .CIDone }}">{{ .CIDone }}</span>{{ end }}</span></td>
+          {{ template "cicell" . }}
           {{ template "launcher" . }}
           {{ template "branchcellroster" . }}
           <td data-label="app">{{ .SourceApp }}</td>
-          <td data-label="status" data-rank="{{ .StatusRank }}" class="status {{ if eq .Status "waiting for you" }}waiting{{ else if eq .Status "needs approval" }}approval{{ else if eq .Status "needs input" }}input{{ else if or (eq .Status "needs you") (eq .Status "shell stuck?") }}needs{{ else if or (eq .Status "waiting") (eq .Status "waiting on agents") (eq .Status "blocked") }}background{{ else if eq .Status "working" }}working{{ else if eq .Status "idle" }}idle{{ else if eq .Status "ended" }}ended{{ end }}">{{ $stuck := eq .Status "shell stuck?" }}<span class="ck-badge"{{ if .ShellCmd }} title="{{ .ShellCmd }}{{ with .WaitingOnDetail }} ({{ . }}){{ end }}"{{ else if .WaitingOnDetail }} title="{{ .WaitingOnDetail }}"{{ end }}><span class="ck-dot"></span>{{ if or $stuck (eq .Status "waiting on agents") }}{{ if not $stuck }}waiting on {{ end }}{{ .WaitingOn }}{{ if .WaitingOnDetail }}<span class="ck-sr"> ({{ .WaitingOnDetail }})</span>{{ end }} <span aria-hidden="true">·</span> <span class="ck-sr">running </span><span data-since="{{ .SubagentSince }}">{{ .SubagentAge }}</span>{{ if $stuck }} <span aria-hidden="true">·</span> stuck?{{ end }}{{ else }}{{ .Status }}{{ end }}</span>{{ template "blockchip" (blockChip . $.ExecEnabled) }}</td>
+          {{ template "statuscell" (blockChip . $.ExecEnabled) }}
           <td class="summary" data-label="doing">{{ if .Doing }}{{ if .DoingActive }}{{ .Doing }}{{ else }}<em title="last completed">{{ .Doing }}</em>{{ end }}{{ else }}—{{ end }}{{ if and .LastCommand (ne .LastCommand (printf "/%s" .Doing)) }}<div class="lastcmd" title="last slash command">↳ {{ .LastCommand }}</div>{{ end }}</td>
           <td class="idle" data-label="idle" data-since="{{ .IdleSince }}">{{ .Idle }}</td>
           {{ if $.Debug }}<td class="sess" data-label="id">{{ if .SessionID }}<span class="chip" style="background: {{ index $.SessColors .SessionID }}"></span>{{ $short := short .SessionID }}{{ with .ClaudeName }}<span title="{{ . }} ({{ $short }})">{{ . }}</span>{{ else }}{{ $short }}{{ end }}{{ else }}—{{ end }}</td><td class="mem" data-label="mem">{{ if .MemKB }}{{ memSize .MemKB }}{{ else }}—{{ end }}</td>{{ end }}

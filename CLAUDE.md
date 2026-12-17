@@ -56,6 +56,12 @@ Subcommands, dispatched in `main.go`:
   `dismiss` action that execs nothing and hides a merge-queue ledger row, a
   `teardown` action (merge-pr `--punt` on a merged/closed ledger row), plus
   `block`/`unblock`/`block-pr`/`block-pane`, which write or drop a block row.
+  With `--peers` (`federate.go`) it also serves a read-only federated overview:
+  `/api/roster` (every hopper, Host allowlist only) is always built non-exec
+  (`buildRoster` with exec off, whoever asks), and `/overview` + `/api/overview`
+  exist only with peers and run `execPeerAllowed` (loopback/Tailscale, no
+  forwarding header; 403 otherwise). The aggregator only ever GETs `/api/roster`
+  from a peer and proxies no action; the overview template has no action markup.
   Before any of that, middleware around the whole mux (`newServeMux`) applies
   the security headers and the Host allowlist (`hostAllowed`, 421 on a miss) to
   every route, so a DNS-rebinding page cannot even read the read-only board
@@ -68,7 +74,8 @@ Subcommands, dispatched in `main.go`:
   `end`/`block`/`unblock`/`dismiss`, because behind a proxy every peer looks
   like loopback and no peer can be attributed at all. All three checks (proxy
   refusal, Host allowlist, peer network) live in ONE helper, `execPeerAllowed`,
-  shared by handleAction and handlePane so they cannot drift. **Never run
+  shared by handleAction, handlePane and the overview handlers so they cannot
+  drift. **Never run
   `serve --enable-merge` behind a reverse proxy, `tailscale serve`, or a port
   forward**: the peer gate assumes a direct socket, and `ssh -L` or a
   header-stripping proxy defeats it silently. `/api/pane` (`--pane-peek`) runs
