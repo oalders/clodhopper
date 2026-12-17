@@ -51,6 +51,10 @@
          (title carries the full label) ellipsizes; the model pill stays whole. */
       table.roster td[data-label="machine"] { max-width: 8rem; overflow: hidden; }
       .machinechip { display: inline-block; max-width: 100%; vertical-align: bottom; overflow: hidden; text-overflow: ellipsis; }
+      /* A select sizes to its longest option (a branch name can be 700px wide): cap each
+         field at the viewport and let the select truncate its shown value. */
+      .ck-field, .ck-selectbox, .ck-filters select { min-width: 0; max-width: 100%; }
+      .ck-filters select { text-overflow: ellipsis; }
     }
   </style>
 </head>
