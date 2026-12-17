@@ -369,12 +369,16 @@ func (ag *aggregator) effectiveMachine(machine string) string {
 	if ag.selfReported(machine) {
 		return ag.self
 	}
+	fold := ""
 	for _, m := range ag.machines() {
-		if strings.EqualFold(machine, m.Key) {
+		if machine == m.Key {
 			return m.Key
 		}
+		if fold == "" && strings.EqualFold(machine, m.Key) {
+			fold = m.Key
+		}
 	}
-	return ""
+	return fold
 }
 
 // machines lists the machines for the dropdown: the local machine first, then

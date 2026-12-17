@@ -769,7 +769,6 @@ func TestOverviewSignatureCoversRenderedFields(t *testing.T) {
 	}
 	groupBase := groupRows(func(*Agent) {})
 	groupBaseHTML := mustRenderOverview(t, groupBase)
-	groupHTMLChanged := false
 	for name, mut := range map[string]func(*Agent){
 		"GroupStart": func(a *Agent) { a.GroupStart = !a.GroupStart },
 		"Grouped":    func(a *Agent) { a.Grouped = !a.Grouped },
@@ -777,15 +776,12 @@ func TestOverviewSignatureCoversRenderedFields(t *testing.T) {
 	} {
 		d := groupRows(mut)
 		if mustRenderOverview(t, d) == groupBaseHTML {
+			t.Errorf("flipping %s did not change the overview HTML; the grouping case is vacuous", name)
 			continue
 		}
-		groupHTMLChanged = true
 		if overviewSignature(d) == overviewSignature(groupBase) {
 			t.Errorf("signature ignores %s, a group field whose change repaints the overview", name)
 		}
-	}
-	if !groupHTMLChanged {
-		t.Error("no group field changed the overview HTML; the grouping case is vacuous")
 	}
 
 	// The machine identity is assigned by the aggregator, not carried on the wire,
@@ -1095,8 +1091,21 @@ func TestOverviewMachineFilterCanonicalises(t *testing.T) {
 	now := time.Now()
 	local := []Agent{{SessionID: "L1", SourceApp: "a", Branch: "b", Status: statusWorking}}
 	peer := wirePeer(t, rosterWire{Host: "studio", Rows: []wireRow{{SessionID: "P1", SourceApp: "a", Branch: "b", Status: statusWaiting}}})
-	ag := testAggregator([]string{peer}, local)
+	// A configured but unreachable peer whose entry carries letters, so flipping
+	// its case is a real change. localhost resolves to loopback, so the fetch
+	// fails fast (connection refused) and never touches the network.
+	dead := deadPeer(t)
+	deadEntry := "localhost" + dead[strings.LastIndex(dead, ":"):]
+	ag := testAggregator([]string{peer, deadEntry}, local)
 	self := dashboardTitle()
+
+	mustFlip := func(s string) string {
+		f := flipCase(s)
+		if f == s {
+			t.Fatalf("flipCase(%q) is a no-op; the case test is vacuous", s)
+		}
+		return f
+	}
 
 	cases := []struct {
 		name          string
@@ -1104,8 +1113,9 @@ func TestOverviewMachineFilterCanonicalises(t *testing.T) {
 		wantEffective string
 		wantRows      []string
 	}{
-		{"case-differing local hostname", flipCase(self), self, []string{"L1"}},
-		{"case-differing peer entry", flipCase(peer), peer, []string{"P1"}},
+		{"case-differing local hostname", mustFlip(self), self, []string{"L1"}},
+		// An unreachable peer stays a valid filter: its exact spelling, no rows.
+		{"case-differing unreachable peer", mustFlip(deadEntry), deadEntry, nil},
 		{"unknown name shows all", "nope", "", []string{"L1", "P1"}},
 	}
 	for _, tc := range cases {
