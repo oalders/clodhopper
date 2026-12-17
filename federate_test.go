@@ -620,9 +620,9 @@ func TestOverviewRowShowsAppFirst(t *testing.T) {
 	if lbl := attrVal(cells[1].open, "data-label"); lbl != "branch" {
 		t.Errorf("second cell is %q, want the branch cell", lbl)
 	}
-	// The header lists the columns in the same order.
+	// The header lists the columns in the same order, each before its sort arrow.
 	heads := tagTexts(sliceBetween(html, "<thead>", "</thead>"), "th")
-	if len(heads) < 2 || heads[0] != "app" || heads[1] != "branch" {
+	if len(heads) < 2 || heads[0] != "app ↕" || heads[1] != "branch ↕" {
 		t.Errorf("header columns = %v; want app, branch, …", heads)
 	}
 }

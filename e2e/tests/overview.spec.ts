@@ -5,8 +5,13 @@ declare global {
   interface Window {
     __polls: number;
     __pending: number;
+    __samePage?: boolean;
   }
 }
+
+// A window property survives an in-place repaint but not a navigation.
+const markPage = (page: Page) => page.evaluate(() => (window.__samePage = true));
+const stillSamePage = (page: Page) => page.evaluate(() => window.__samePage === true);
 
 // serve.sh seeds the aggregator and its peer alike; peer-proxy.cjs makes the peer report this name.
 const peerLabel = 'e2e-peer';
@@ -51,18 +56,17 @@ test('rows from two machines share a branch group, each with its machine chip an
   await expect(page.locator('.ck-notices .notice')).toHaveCount(0);
 });
 
-test('the machine filter narrows the roster to one machine', async ({ page }) => {
+test('the machine filter narrows the roster to one machine without a reload', async ({ page }) => {
   await page.goto('/overview');
   await expect(chips(page).first()).toBeVisible();
   const all = await chips(page).count();
+  await markPage(page);
 
   await page.locator('#machine').selectOption(peerEntry);
-  await expect(page).toHaveURL(/machine=/);
-  await expect(chips(page).first()).toBeVisible();
-  const mine = await chips(page).allTextContents();
-  expect(mine.length).toBeGreaterThan(0);
-  expect(mine.length).toBeLessThan(all);
-  expect(new Set(mine)).toEqual(new Set([peerLabel]));
+  await expect.poll(() => new URL(page.url()).searchParams.get('machine')).toBe(peerEntry);
+  await expect.poll(async () => new Set(await chips(page).allTextContents())).toEqual(new Set([peerLabel]));
+  expect(await chips(page).count()).toBeLessThan(all);
+  expect(await stillSamePage(page)).toBe(true);
 });
 
 const setHidden = (page: Page, hidden: boolean) =>
@@ -209,7 +213,7 @@ test('the text filter narrows rows, shows no-match, and Escape clears it', async
 });
 
 // (c) The source_app and branch selects fill from the first poll and narrow the roster.
-test('the source_app and branch selects fill from the poll and narrow the roster', async ({ page }) => {
+test('the source_app and branch selects fill from the poll and narrow the roster without a reload', async ({ page }) => {
   await page.goto('/overview');
   await expect(chips(page).first()).toBeVisible();
 
@@ -218,15 +222,19 @@ test('the source_app and branch selects fill from the poll and narrow the roster
   // The shell ships just the "all" option; the first poll adds the real ones.
   await expect.poll(() => source.locator('option').count()).toBeGreaterThan(1);
   await expect.poll(() => branch.locator('option').count()).toBeGreaterThan(1);
+  await markPage(page);
 
   const pick = (await source.locator('option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value).filter((v) => v)))[0];
   await source.selectOption(pick);
   await expect.poll(() => new URL(page.url()).searchParams.get('source_app')).toBe(pick);
-  await expect(chips(page).first()).toBeVisible();
-  const narrowed = await page
-    .locator('table.roster tbody tr')
-    .evaluateAll((trs, want) => trs.every((tr) => tr.querySelector('td[data-label="app"]')?.textContent?.trim() === want), pick);
-  expect(narrowed).toBe(true);
+  await expect
+    .poll(() =>
+      page
+        .locator('table.roster tbody tr td[data-label="app"]')
+        .evaluateAll((tds, want) => tds.length > 0 && tds.every((td) => td.textContent!.trim() === want), pick),
+    )
+    .toBe(true);
+  expect(await stillSamePage(page)).toBe(true);
 
   // The branch select narrows too. The branch cell holds the name plus a worktree
   // / session / claude-name suffix, so match by containment. The branch list is not
@@ -234,13 +242,18 @@ test('the source_app and branch selects fill from the poll and narrow the roster
   await page.goto('/overview');
   await expect(chips(page).first()).toBeVisible();
   await expect.poll(() => branch.locator('option').count()).toBeGreaterThan(1);
+  await markPage(page);
   const wantBranch = (await branch.locator('option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value).filter((v) => v)))[0];
   await branch.selectOption(wantBranch);
   await expect.poll(() => new URL(page.url()).searchParams.get('branch')).toBe(wantBranch);
-  await expect(chips(page).first()).toBeVisible();
-  const cells = await page.locator('table.roster tbody tr td[data-label="branch"]').allTextContents();
-  expect(cells.length).toBeGreaterThan(0);
-  expect(cells.filter((t) => !t.includes(wantBranch))).toEqual([]);
+  await expect
+    .poll(() =>
+      page
+        .locator('table.roster tbody tr td[data-label="branch"]')
+        .evaluateAll((tds, want) => tds.length > 0 && tds.every((td) => td.textContent!.includes(want)), wantBranch),
+    )
+    .toBe(true);
+  expect(await stillSamePage(page)).toBe(true);
 });
 
 // (d) The auto-refresh select drives the poll cadence, and "0" stops the interval.
@@ -300,4 +313,73 @@ test('a changed signature repaints in place and the text filter survives it', as
   // The filter re-applied to the swapped-in rows: still narrowed, term still set.
   await expect.poll(() => shown(page).count()).toBe(narrowed);
   await expect(page.locator('#ck-q')).toHaveValue(peerLabel);
+});
+
+// The roster's sort keys for col, as the issue defines them: status by data-rank,
+// idle by data-since (least idle first), any other column by its trimmed text.
+const sortKeys = (page: Page, col: string) =>
+  page.locator('table.roster tbody tr[data-group]').evaluateAll(
+    (trs, c) =>
+      trs.map((tr) => {
+        const td = tr.querySelector(`td[data-label="${c}"]`)!;
+        if (c === 'status') return Number(td.getAttribute('data-rank'));
+        if (c === 'idle') return -Number(td.getAttribute('data-since'));
+        return td.textContent!.trim();
+      }),
+    col,
+  );
+// Compared in the page, so text orders by the browser's own localeCompare.
+const sortedBy = (page: Page, col: string, dir: 1 | -1) =>
+  sortKeys(page, col).then((keys) =>
+    page.evaluate(
+      ({ keys, dir }) =>
+        keys.every((k, i) => {
+          if (i === 0) return true;
+          const p = keys[i - 1];
+          const c = typeof k === 'string' ? (p as string).localeCompare(k) : (p as number) - k;
+          return dir * c <= 0;
+        }),
+      { keys, dir },
+    ),
+  );
+const sortBtn = (page: Page, col: string) => page.locator(`#content button.sortbtn[data-sort="${col}"]`);
+
+for (const col of ['app', 'branch', 'status', 'machine', 'model', 'doing', 'idle']) {
+  test(`clicking the ${col} header sorts the roster, and again reverses it`, async ({ page }) => {
+    await page.goto('/overview');
+    await expect(chips(page).first()).toBeVisible();
+    // An order check over one repeated key would pass vacuously.
+    expect(new Set(await sortKeys(page, col)).size).toBeGreaterThan(1);
+
+    await sortBtn(page, col).click();
+    await expect(sortBtn(page, col).locator('.sortarrow')).toHaveText('▲');
+    expect(await sortedBy(page, col, 1)).toBe(true);
+
+    await sortBtn(page, col).click();
+    await expect(sortBtn(page, col).locator('.sortarrow')).toHaveText('▼');
+    expect(await sortedBy(page, col, -1)).toBe(true);
+  });
+}
+
+test('a sort survives a poll swap', async ({ page }) => {
+  let polls = 0;
+  await page.route('**/api/overview*', async (route) => {
+    const resp = await route.fetch();
+    const json = await resp.json();
+    polls++;
+    // From the second poll on, hand back a fresh signature so each poll repaints.
+    await route.fulfill({ response: resp, json: polls >= 2 ? { ...json, signature: `forced-${polls}` } : json });
+  });
+  await page.goto('/overview?refresh=1');
+  await expect(chips(page).first()).toBeVisible();
+
+  // Descending, so the server's urgent-first order cannot pass for it.
+  await sortBtn(page, 'status').click();
+  await sortBtn(page, 'status').click();
+  await expect(sortBtn(page, 'status').locator('.sortarrow')).toHaveText('▼');
+
+  await page.locator('#content').evaluate((el) => el.appendChild(document.createElement('span')).setAttribute('id', 'swap-sentinel'));
+  await expect(page.locator('#swap-sentinel')).toHaveCount(0); // a repaint happened
+  await expect(sortBtn(page, 'status').locator('.sortarrow')).toHaveText('▼');
+  expect(await sortedBy(page, 'status', -1)).toBe(true);
 });
