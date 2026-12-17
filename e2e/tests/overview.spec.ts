@@ -69,6 +69,40 @@ test('the machine filter narrows the roster to one machine without a reload', as
   expect(await stillSamePage(page)).toBe(true);
 });
 
+// The first reply is held until the filter changes, then the re-poll until the stale reply is checked dropped.
+test('a poll in flight when a filter changes is discarded and re-polled', async ({ page }) => {
+  const urls: string[] = [];
+  let releaseStale!: () => void;
+  let releaseFresh!: () => void;
+  const stale = new Promise<void>((r) => (releaseStale = r));
+  const fresh = new Promise<void>((r) => (releaseFresh = r));
+  await page.route('**/api/overview*', async (route) => {
+    urls.push(route.request().url());
+    await (urls.length === 1 ? stale : fresh);
+    await route.continue();
+  });
+  await page.goto('/overview');
+  await expect.poll(() => urls.length).toBe(1);
+  await markPage(page);
+
+  const machine = page.locator('#machine');
+  await machine.selectOption(peerEntry); // its poll() no-ops while the first is in flight
+  await expect.poll(() => new URL(page.url()).searchParams.get('machine')).toBe(peerEntry);
+  releaseStale();
+
+  // The stale reply ends in a re-poll for the new query, and is neither painted nor allowed to reset the select.
+  await expect.poll(() => urls.length).toBe(2);
+  expect(new URL(urls[1]).searchParams.get('machine')).toBe(peerEntry);
+  await expect(page.locator('.ck-empty[data-loading]')).toBeVisible();
+  await expect(chips(page)).toHaveCount(0);
+  await expect(machine).toHaveValue(peerEntry);
+
+  releaseFresh();
+  await expect.poll(async () => new Set(await chips(page).allTextContents())).toEqual(new Set([peerLabel]));
+  await expect(machine).toHaveValue(peerEntry);
+  expect(await stillSamePage(page)).toBe(true);
+});
+
 const setHidden = (page: Page, hidden: boolean) =>
   page.evaluate((h) => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
@@ -223,6 +257,8 @@ test('the source_app and branch selects fill from the poll and narrow the roster
   await expect.poll(() => source.locator('option').count()).toBeGreaterThan(1);
   await expect.poll(() => branch.locator('option').count()).toBeGreaterThan(1);
   await markPage(page);
+  const rows = page.locator('table.roster tbody tr');
+  const unfiltered = await rows.count();
 
   const pick = (await source.locator('option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value).filter((v) => v)))[0];
   await source.selectOption(pick);
@@ -234,6 +270,7 @@ test('the source_app and branch selects fill from the poll and narrow the roster
         .evaluateAll((tds, want) => tds.length > 0 && tds.every((td) => td.textContent!.trim() === want), pick),
     )
     .toBe(true);
+  expect(await rows.count()).toBeLessThan(unfiltered);
   expect(await stillSamePage(page)).toBe(true);
 
   // The branch select narrows too. The branch cell holds the name plus a worktree
@@ -243,6 +280,7 @@ test('the source_app and branch selects fill from the poll and narrow the roster
   await expect(chips(page).first()).toBeVisible();
   await expect.poll(() => branch.locator('option').count()).toBeGreaterThan(1);
   await markPage(page);
+  const unfilteredBranch = await rows.count();
   const wantBranch = (await branch.locator('option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value).filter((v) => v)))[0];
   await branch.selectOption(wantBranch);
   await expect.poll(() => new URL(page.url()).searchParams.get('branch')).toBe(wantBranch);
@@ -253,6 +291,7 @@ test('the source_app and branch selects fill from the poll and narrow the roster
         .evaluateAll((tds, want) => tds.length > 0 && tds.every((td) => td.textContent!.includes(want)), wantBranch),
     )
     .toBe(true);
+  expect(await rows.count()).toBeLessThan(unfilteredBranch);
   expect(await stillSamePage(page)).toBe(true);
 });
 
@@ -361,7 +400,7 @@ for (const col of ['app', 'branch', 'status', 'machine', 'model', 'doing', 'idle
   });
 }
 
-test('a sort survives a poll swap', async ({ page }) => {
+test('a sort and the text filter survive a poll swap, and the sort button keeps focus', async ({ page }) => {
   let polls = 0;
   await page.route('**/api/overview*', async (route) => {
     const resp = await route.fetch();
@@ -373,13 +412,46 @@ test('a sort survives a poll swap', async ({ page }) => {
   await page.goto('/overview?refresh=1');
   await expect(chips(page).first()).toBeVisible();
 
+  const all = await shown(page).count();
+  const box = page.locator('#ck-q');
+  await box.fill(peerLabel);
+  await expect.poll(() => shown(page).count()).toBeLessThan(all);
+  const narrowed = await shown(page).count();
+
   // Descending, so the server's urgent-first order cannot pass for it.
-  await sortBtn(page, 'status').click();
-  await sortBtn(page, 'status').click();
-  await expect(sortBtn(page, 'status').locator('.sortarrow')).toHaveText('▼');
+  const btn = sortBtn(page, 'status');
+  await btn.click();
+  await btn.click();
+  await expect(btn.locator('.sortarrow')).toHaveText('▼');
+  await expect(btn).toBeFocused();
+  expect(await shown(page).count()).toBe(narrowed);
 
   await page.locator('#content').evaluate((el) => el.appendChild(document.createElement('span')).setAttribute('id', 'swap-sentinel'));
   await expect(page.locator('#swap-sentinel')).toHaveCount(0); // a repaint happened
-  await expect(sortBtn(page, 'status').locator('.sortarrow')).toHaveText('▼');
+  await expect(btn).toBeFocused(); // the swapped-in button, not the detached one
+  await expect(btn.locator('.sortarrow')).toHaveText('▼');
   expect(await sortedBy(page, 'status', -1)).toBe(true);
+  await expect.poll(() => shown(page).count()).toBe(narrowed);
+  await expect(box).toHaveValue(peerLabel);
+});
+
+test('sort ties fall back to server order, not the previous sort', async ({ page }) => {
+  await page.goto('/overview?refresh=0');
+  await expect(chips(page).first()).toBeVisible();
+  const ids = () => page.locator('table.roster tbody tr[data-group]').evaluateAll((trs) => trs.map((tr) => tr.id));
+  const server = await ids();
+  expect(server.every((id) => id !== '')).toBe(true);
+  expect(new Set(server).size).toBe(server.length);
+
+  await sortBtn(page, 'machine').click();
+  await expect(sortBtn(page, 'machine').locator('.sortarrow')).toHaveText('▲');
+  await sortBtn(page, 'app').click();
+  await expect(sortBtn(page, 'app').locator('.sortarrow')).toHaveText('▲');
+
+  const keys = await sortKeys(page, 'app');
+  expect(new Set(keys).size).toBeLessThan(keys.length); // the fixture has app ties to break
+  const order = await ids();
+  for (let i = 1; i < order.length; i++) {
+    if (keys[i] === keys[i - 1]) expect(server.indexOf(order[i])).toBeGreaterThan(server.indexOf(order[i - 1]));
+  }
 });

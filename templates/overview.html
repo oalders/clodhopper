@@ -170,6 +170,7 @@
       var tbody = table.tBodies[0];
       var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr[data-group]'));
       var sgn = sort.dir === 'asc' ? 1 : -1;
+      // rosterSortKey/rosterSortCmp come from the typefilter script below; applySort only runs after a fetch or click.
       rows.sort(function (x, y) {
         return sgn * rosterSortCmp(rosterSortKey(x, sort.col), rosterSortKey(y, sort.col)) || x.ckPos - y.ckPos;
       });

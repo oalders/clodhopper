@@ -620,10 +620,10 @@ func TestOverviewRowShowsAppFirst(t *testing.T) {
 	if lbl := attrVal(cells[1].open, "data-label"); lbl != "branch" {
 		t.Errorf("second cell is %q, want the branch cell", lbl)
 	}
-	// The header lists the columns in the same order, each before its sort arrow.
-	heads := tagTexts(sliceBetween(html, "<thead>", "</thead>"), "th")
-	if len(heads) < 2 || heads[0] != "app ↕" || heads[1] != "branch ↕" {
-		t.Errorf("header columns = %v; want app, branch, …", heads)
+	// The header lists the columns in the same order, keyed by each th's sort column.
+	ths := regexp.MustCompile(`<th\b[^>]*>`).FindAllString(sliceBetween(html, "<thead>", "</thead>"), -1)
+	if len(ths) < 2 || attrVal(ths[0], "data-sort") != "app" || attrVal(ths[1], "data-sort") != "branch" {
+		t.Errorf("header th tags = %v; want app, branch, …", ths)
 	}
 }
 
@@ -1292,15 +1292,6 @@ func attrVal(tag, name string) string {
 // count as a <col>).
 func countTag(s, name string) int {
 	return len(regexp.MustCompile(`<`+regexp.QuoteMeta(name)+`[\s/>]`).FindAllString(s, -1))
-}
-
-// tagTexts returns the trimmed text content of each <name>…</name> element in s.
-func tagTexts(s, name string) []string {
-	var out []string
-	for _, m := range regexp.MustCompile(`(?s)<`+regexp.QuoteMeta(name)+`\b[^>]*>(.*?)</`+regexp.QuoteMeta(name)+`>`).FindAllStringSubmatch(s, -1) {
-		out = append(out, textOf(m[1]))
-	}
-	return out
 }
 
 // textOf strips tags and collapses whitespace to the visible text of a fragment.
