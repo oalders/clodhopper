@@ -438,9 +438,13 @@ test('a sort and the text filter survive a poll swap, and the sort button keeps 
 test('sort ties fall back to server order, not the previous sort', async ({ page }) => {
   await page.goto('/overview?refresh=0');
   await expect(chips(page).first()).toBeVisible();
-  const ids = () => page.locator('table.roster tbody tr[data-group]').evaluateAll((trs) => trs.map((tr) => tr.id));
+  // Both servers share one seed, so a session id repeats across machines: key rows by machine too.
+  const ids = () =>
+    page
+      .locator('table.roster tbody tr[data-group]')
+      .evaluateAll((trs) => trs.map((tr) => tr.querySelector('.machinechip')!.textContent + '/' + tr.id));
   const server = await ids();
-  expect(server.every((id) => id !== '')).toBe(true);
+  expect(server.every((id) => !id.endsWith('/'))).toBe(true);
   expect(new Set(server).size).toBe(server.length);
 
   await sortBtn(page, 'machine').click();
