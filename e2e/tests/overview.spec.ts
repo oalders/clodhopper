@@ -176,6 +176,28 @@ test('the model pill shows its whole label on a desktop table', async ({ page })
   expect(clipped).toEqual([]);
 });
 
+test('every sort header and launcher cell shows whole on a desktop table', async ({ page }) => {
+  await page.goto('/overview');
+  await expect(chips(page).first()).toBeVisible();
+  await fontsReady(page);
+  // Click CI so its header carries an arrow of the arrow's real width, not the narrower ↕.
+  await sortBtn(page, 'ci').click();
+  await expect(sortBtn(page, 'ci').locator('.sortarrow')).toHaveText('▼');
+  const clipped = await page
+    .locator('table.roster thead th[data-sort], table.roster td[data-label="launcher"]')
+    .evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent!.trim()));
+  expect(clipped).toEqual([]);
+  // The seed always has a marked CI cell, so the table is ci-m1/ci-m2; a board with none
+  // drops that class and the CI column falls back to its narrowest width. Check that too.
+  const bareClipped = await page.locator('table.roster').evaluate((t) => {
+    t.classList.remove('ci-m1', 'ci-m2');
+    t.classList.add('ci-m0');
+    const th = t.querySelector('thead th[data-sort="ci"]')!;
+    return th.scrollWidth > th.clientWidth;
+  });
+  expect(bareClipped).toBe(false);
+});
+
 test('the doing column keeps real width on a medium window and the wrapper scrolls instead', async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 900 });
   await page.goto('/overview');
@@ -354,13 +376,16 @@ test('a changed signature repaints in place and the text filter survives it', as
   await expect(page.locator('#ck-q')).toHaveValue(peerLabel);
 });
 
-// The roster's sort keys for col, as the issue defines them: status by data-rank,
-// idle by data-since (least idle first), any other column by its trimmed text.
+// The roster's sort keys for col: status by data-rank, idle by data-since (least idle
+// first), CI by passed checks, model and launcher by data-sort-key ("" = none), any
+// other column by its trimmed text.
 const sortKeys = (page: Page, col: string) =>
   page.locator('table.roster tbody tr[data-group]').evaluateAll(
     (trs, c) =>
       trs.map((tr) => {
-        const td = tr.querySelector(`td[data-label="${c}"]`)!;
+        const td = tr.querySelector(`td[data-label="${c === 'ci' ? 'CI' : c}"]`)!;
+        if (c === 'ci') return Number(td.getAttribute('data-passes'));
+        if (td.hasAttribute('data-sort-key')) return td.getAttribute('data-sort-key')!; // model, launcher
         if (c === 'status') return Number(td.getAttribute('data-rank'));
         if (c === 'idle') return -Number(td.getAttribute('data-since'));
         return td.textContent!.trim();
@@ -368,13 +393,15 @@ const sortKeys = (page: Page, col: string) =>
     col,
   );
 // Compared in the page, so text orders by the browser's own localeCompare.
-const sortedBy = (page: Page, col: string, dir: 1 | -1) =>
+const sortedBy = (page: Page, col: string, dir: number) =>
   sortKeys(page, col).then((keys) =>
     page.evaluate(
       ({ keys, dir }) =>
         keys.every((k, i) => {
           if (i === 0) return true;
           const p = keys[i - 1];
+          if (p === '') return k === ''; // a blank key sinks to the bottom in either direction
+          if (k === '') return true;
           const c = typeof k === 'string' ? (p as string).localeCompare(k) : (p as number) - k;
           return dir * c <= 0;
         }),
@@ -383,20 +410,28 @@ const sortedBy = (page: Page, col: string, dir: 1 | -1) =>
   );
 const sortBtn = (page: Page, col: string) => page.locator(`#content button.sortbtn[data-sort="${col}"]`);
 
-for (const col of ['app', 'branch', 'status', 'machine', 'model', 'doing', 'idle']) {
+for (const col of ['app', 'branch', 'status', 'machine', 'model', 'launcher', 'doing', 'ci', 'idle']) {
   test(`clicking the ${col} header sorts the roster, and again reverses it`, async ({ page }) => {
     await page.goto('/overview');
     await expect(chips(page).first()).toBeVisible();
     // An order check over one repeated key would pass vacuously.
-    expect(new Set(await sortKeys(page, col)).size).toBeGreaterThan(1);
+    const keys = await sortKeys(page, col);
+    expect(new Set(keys).size).toBeGreaterThan(1);
+    // Blank keys must sink in both directions; with none in the fixture that check is vacuous.
+    if (col === 'model' || col === 'launcher') expect(keys).toContain('');
+    // CI opens most passes first; every other column opens ascending.
+    const first = col === 'ci' ? -1 : 1;
+    const arrow = (dir: number) => (dir === 1 ? '▲' : '▼');
 
     await sortBtn(page, col).click();
-    await expect(sortBtn(page, col).locator('.sortarrow')).toHaveText('▲');
-    expect(await sortedBy(page, col, 1)).toBe(true);
+    await expect(sortBtn(page, col).locator('.sortarrow')).toHaveText(arrow(first));
+    expect(await sortedBy(page, col, first)).toBe(true);
+    if (col === 'model' || col === 'launcher') expect((await sortKeys(page, col))[0]).not.toBe('');
 
     await sortBtn(page, col).click();
-    await expect(sortBtn(page, col).locator('.sortarrow')).toHaveText('▼');
-    expect(await sortedBy(page, col, -1)).toBe(true);
+    await expect(sortBtn(page, col).locator('.sortarrow')).toHaveText(arrow(-first));
+    expect(await sortedBy(page, col, -first)).toBe(true);
+    if (col === 'model' || col === 'launcher') expect((await sortKeys(page, col))[0]).not.toBe('');
   });
 }
 

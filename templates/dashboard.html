@@ -1503,13 +1503,19 @@
   // A roster row's sort key; ascending puts the most urgent / least idle first.
   // Cells are found by data-label, not class: an idle session's status cell also
   // carries class "idle" and nests a subagent [data-since].
+  // Numeric sort columns: [cell data-label, attribute, sign]. Idle negates its
+  // data-since so ascending puts the most recently active row first; CI weighs a row
+  // by its passed checks (a row with no PR counts 0).
+  var rosterNumCols = { status: ['status', 'data-rank', 1], idle: ['idle', 'data-since', -1], ci: ['CI', 'data-passes', 1] };
   function rosterSortKey(row, col) {
-    var cell = row.querySelector('td[data-label="' + col + '"]');
-    if (col !== 'status' && col !== 'idle') return cell ? cell.textContent.trim() : '';
-    var v = cell ? parseInt(cell.getAttribute(col === 'status' ? 'data-rank' : 'data-since'), 10) : NaN;
-    // Fail-safe only: the server always emits integer data-rank/data-since.
+    var num = rosterNumCols[col];
+    var cell = row.querySelector('td[data-label="' + (num ? num[0] : col) + '"]');
+    // A cell may name its own key (data-sort-key) when its text is a glyph or a "—" placeholder; "" means none.
+    if (!num) return cell ? (cell.hasAttribute('data-sort-key') ? cell.getAttribute('data-sort-key') : cell.textContent.trim()) : '';
+    var v = cell ? parseInt(cell.getAttribute(num[1]), 10) : NaN;
+    // Fail-safe only: the server always emits integer data-rank/data-since/data-passes.
     if (isNaN(v)) return Infinity;
-    return col === 'status' ? v : -v;
+    return num[2] * v;
   }
   // Orders two rosterSortKey results of one column: text by locale, numbers numerically.
   function rosterSortCmp(a, b) {
@@ -3193,7 +3199,7 @@
      render, so .CIQueue is always empty and the else branch renders byte-for-byte
      the former inline markup; the overview keeps queued rows and shows the queue
      pill for them. */}}
-{{ define "cicell" }}<td data-label="CI" class="ci {{ ciClass .CI }}">{{ if .CIQueue }}<span class="ci-main"><span class="cibadge queue{{ if eq .CIQueue "queue-failing" }} failing{{ end }}{{ if .CIQueueStuck }} stuck{{ end }}" aria-hidden="true">{{ .CIQueuePos }}</span></span>{{ else }}<span class="ci-main">{{ if and (eq .CI "green") .CIPasses }}<span class="cibadge ok" role="img" aria-label="CI passing, {{ .CIPasses }} passed" title="{{ .CIPasses }} passed">{{ .CIPasses }}</span>{{ else if eq .CI "green" }}<span role="img" aria-label="CI passing">🟢</span>{{ else if eq .CI "pending" }}<span role="img" aria-label="CI pending">🟡</span>{{ else if eq .CI "failing" }}<span class="cibadge fail" role="img" aria-label="CI failing, {{ .CIFails }} failed" title="{{ .CIFails }} failed">{{ .CIFails }}</span>{{ else if eq .CI "soft-failing" }}<span class="cibadge soft" role="img" aria-label="non-required check failing, {{ .CIFails }} failed" title="{{ .CIFails }} non-required failed">{{ .CIFails }}</span>{{ else if eq .CI "ejected" }}<span class="cibadge fail" role="img" aria-label="removed from merge queue{{ if .CIQueueReason }}: {{ .CIQueueReason }}{{ end }}" title="removed from merge queue{{ if .CIQueueReason }}: {{ .CIQueueReason }}{{ end }}">⏏</span>{{ else if .CIDone }}<span aria-hidden="true">—</span>{{ else }}<span role="img" aria-label="no CI">—</span>{{ end }}</span>{{ end }}<span class="ci-marks">{{ if .CIConflict }}<span role="img" aria-label="merge conflict with base" title="merge conflict with base">🔀</span>{{ end }}{{ if .CIDraft }}<span class="cibadge draft" role="img" aria-label="draft pull request" title="draft pull request">draft</span>{{ end }}{{ if .CIDone }}<span class="cibadge done" role="img" aria-label="pull request {{ .CIDone }}" title="pull request {{ .CIDone }}">{{ .CIDone }}</span>{{ end }}</span></td>{{ end }}
+{{ define "cicell" }}<td data-label="CI" class="ci {{ ciClass .CI }}" data-passes="{{ .CIPasses }}">{{ if .CIQueue }}<span class="ci-main"><span class="cibadge queue{{ if eq .CIQueue "queue-failing" }} failing{{ end }}{{ if .CIQueueStuck }} stuck{{ end }}" aria-hidden="true">{{ .CIQueuePos }}</span></span>{{ else }}<span class="ci-main">{{ if and (eq .CI "green") .CIPasses }}<span class="cibadge ok" role="img" aria-label="CI passing, {{ .CIPasses }} passed" title="{{ .CIPasses }} passed">{{ .CIPasses }}</span>{{ else if eq .CI "green" }}<span role="img" aria-label="CI passing">🟢</span>{{ else if eq .CI "pending" }}<span role="img" aria-label="CI pending">🟡</span>{{ else if eq .CI "failing" }}<span class="cibadge fail" role="img" aria-label="CI failing, {{ .CIFails }} failed" title="{{ .CIFails }} failed">{{ .CIFails }}</span>{{ else if eq .CI "soft-failing" }}<span class="cibadge soft" role="img" aria-label="non-required check failing, {{ .CIFails }} failed" title="{{ .CIFails }} non-required failed">{{ .CIFails }}</span>{{ else if eq .CI "ejected" }}<span class="cibadge fail" role="img" aria-label="removed from merge queue{{ if .CIQueueReason }}: {{ .CIQueueReason }}{{ end }}" title="removed from merge queue{{ if .CIQueueReason }}: {{ .CIQueueReason }}{{ end }}">⏏</span>{{ else if .CIDone }}<span aria-hidden="true">—</span>{{ else }}<span role="img" aria-label="no CI">—</span>{{ end }}</span>{{ end }}<span class="ci-marks">{{ if .CIConflict }}<span role="img" aria-label="merge conflict with base" title="merge conflict with base">🔀</span>{{ end }}{{ if .CIDraft }}<span class="cibadge draft" role="img" aria-label="draft pull request" title="draft pull request">draft</span>{{ end }}{{ if .CIDone }}<span class="cibadge done" role="img" aria-label="pull request {{ .CIDone }}" title="pull request {{ .CIDone }}">{{ .CIDone }}</span>{{ end }}</span></td>{{ end }}
 
 {{/* statuscell is the roster's status column, shared by / and the overview. It
      takes a blockChipView so it carries the exec flag for the ✕; every status

@@ -21,12 +21,15 @@
     td[data-label="model"] .modelchip { margin-left: 0; }
     /* The shared table.roster min-width reads --sess-w, which only / sets (inline on
        its table), so here it is invalid and the table could shrink below its columns.
-       Own sum: the fixed cols in the colgroup (14+28+30+14+15+8+5 = 114ch), --ci-w,
+       Own sum: the fixed cols in the colgroup (14+28+30+14+15+12+8+5 = 126ch), --ci-w,
        and 24ch for "doing", the one col without a width. Keep in step with the colgroup. */
     @media (min-width: 641px) {
-      table.roster { min-width: calc(138ch + var(--ci-w)); }
+      table.roster { min-width: calc(150ch + var(--ci-w)); }
     }
     td.link a:hover { color: var(--brand); }
+    /* The CI header here is a sort button, so "CI" plus its arrow sets the column's floor;
+       the shared base width only fits a bare badge. The marked widths are already wider. */
+    table.roster:not(.ci-m1):not(.ci-m2) { --ci-w: calc(8px + 2.8em); }
     .ck-notices { margin: 0 0 12px; display: flex; flex-direction: column; gap: 4px; }
     .ck-notices .notice {
       font-size: var(--fs-sm); color: var(--pending);
@@ -43,12 +46,13 @@
     table.roster.sorted tr.group-start td { border-top: none; }
     table.roster.sorted tr.grouped td:first-child { box-shadow: none; }
     /* The shared phone card grid places status/idle/ci/branch/doing on rows 1-3 and
-       app on row 4 (cols 1-2); these three cells exist only here and would
+       app on row 4 (cols 1-2); these four cells exist only here and would
        otherwise auto-place into whatever gap is left. */
     @media (max-width: 640px) {
       table.roster td[data-label="machine"] { grid-area: 4 / 3; }
       table.roster td[data-label="model"]   { grid-area: 4 / 4; justify-self: end; }
-      table.roster td.link { grid-area: 5 / 1 / auto / 5; justify-self: end; padding: 0; }
+      table.roster td[data-label="launcher"] { grid-area: 5 / 1 / auto / 3; align-self: center; }
+      table.roster td.link { grid-area: 5 / 3 / auto / 5; justify-self: end; padding: 0; }
       /* A 44px touch target; the row it sits on is otherwise empty. */
       td.link a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
       /* The card's own side borders stand in for the dropped group cues (see above). The
@@ -171,8 +175,10 @@
       var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr[data-group]'));
       var sgn = sort.dir === 'asc' ? 1 : -1;
       // rosterSortKey/rosterSortCmp come from the typefilter script below; applySort only runs after a fetch or click.
+      // A blank key (no model, unknown launcher) sinks to the bottom in either direction.
       rows.sort(function (x, y) {
-        return sgn * rosterSortCmp(rosterSortKey(x, sort.col), rosterSortKey(y, sort.col)) || x.ckPos - y.ckPos;
+        var kx = rosterSortKey(x, sort.col), ky = rosterSortKey(y, sort.col);
+        return (kx === '') - (ky === '') || sgn * rosterSortCmp(kx, ky) || x.ckPos - y.ckPos;
       });
       for (var r = 0; r < rows.length; r++) tbody.appendChild(rows[r]);
     }
@@ -295,7 +301,9 @@
       var sb = ev.target.closest ? ev.target.closest('#content button.sortbtn') : null;
       if (!sb) return;
       var col = sb.getAttribute('data-sort');
-      sort = { col: col, dir: sort && sort.col === col && sort.dir === 'asc' ? 'desc' : 'asc' };
+      // A first click takes the header's data-first-dir (CI: most passes first), a repeat flips it.
+      var dir = sort && sort.col === col ? (sort.dir === 'asc' ? 'desc' : 'asc') : (sb.getAttribute('data-first-dir') || 'asc');
+      sort = { col: col, dir: dir };
       applySort();
       applyFilter();
     });
@@ -355,10 +363,10 @@
     <div class="ck-tablewrap">
     <table class="roster ci-m{{ ciMarkSlots .Rows }}">
       <colgroup>
-        <col style="width: 14ch"><col style="width: 28ch"><col style="width: 30ch"><col style="width: 14ch"><col style="width: 15ch"><col><col style="width: var(--ci-w)"><col style="width: 8ch"><col style="width: 5ch">
+        <col style="width: 14ch"><col style="width: 28ch"><col style="width: 30ch"><col style="width: 14ch"><col style="width: 15ch"><col style="width: 12ch"><col><col style="width: var(--ci-w)"><col style="width: 8ch"><col style="width: 5ch">
       </colgroup>
       <thead>
-        <tr>{{ template "sortth" "app" }}{{ template "sortth" "branch" }}{{ template "sortth" "status" }}{{ template "sortth" "machine" }}{{ template "sortth" "model" }}{{ template "sortth" "doing" }}<th class="ci">CI</th>{{ template "sortth" "idle" }}<th class="link"></th></tr>
+        <tr>{{ template "sortth" "app" }}{{ template "sortth" "branch" }}{{ template "sortth" "status" }}{{ template "sortth" "machine" }}{{ template "sortth" "model" }}{{ template "sortth" "launcher" }}{{ template "sortth" "doing" }}<th class="ci" data-sort="ci"><button type="button" class="sortbtn" data-sort="ci" data-first-dir="desc">CI<span class="sortarrow" aria-hidden="true">↕</span></button></th>{{ template "sortth" "idle" }}<th class="link"></th></tr>
       </thead>
       <tbody>
         {{ range .Rows }}
@@ -367,7 +375,8 @@
           {{ template "branchcelloverview" . }}
           {{ template "statuscell" (blockChip . false) }}
           <td data-label="machine"><span class="machinechip" title="{{ .MachineLabel }}">{{ .MachineLabel }}</span></td>
-          <td data-label="model">{{ if .ModelLabel }}{{ template "modelchip" . }}{{ else }}<span aria-hidden="true">—</span>{{ end }}</td>
+          <td data-label="model" data-sort-key="{{ .ModelLabel }}">{{ if .ModelLabel }}{{ template "modelchip" . }}{{ else }}<span aria-hidden="true">—</span>{{ end }}</td>
+          <td data-label="launcher" data-sort-key="{{ .Launcher }}">{{ if eq .Launcher "nono" }}<span title="launched in the nono sandbox">🔒 nono</span>{{ else if eq .Launcher "claude" }}<span title="launched as plain claude">🤖 claude</span>{{ else }}<span aria-hidden="true">—</span>{{ end }}</td>
           <td class="summary" data-label="doing">{{ if .Doing }}{{ if .DoingActive }}{{ .Doing }}{{ else }}<em title="last completed">{{ .Doing }}</em>{{ end }}{{ else }}—{{ end }}</td>
           {{ template "cicell" . }}
           <td class="idle" data-label="idle" data-since="{{ .IdleSince }}">{{ .Idle }}</td>

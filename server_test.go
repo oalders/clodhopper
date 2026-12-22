@@ -3917,10 +3917,10 @@ func TestDashboardRendersCIDetail(t *testing.T) {
 	}})
 	for _, want := range []string{
 		`<span class="ci-main"><span class="cibadge fail" role="img" aria-label="CI failing, 3 failed" title="3 failed">3</span></span><span class="ci-marks"></span>`,
-		`<td data-label="CI" class="ci soft-failing"><span class="ci-main"><span class="cibadge soft" role="img" aria-label="non-required check failing, 1 failed" title="1 non-required failed">1</span></span><span class="ci-marks"><span role="img" aria-label="merge conflict with base" title="merge conflict with base">🔀</span></span></td>`,
+		`<td data-label="CI" class="ci soft-failing" data-passes="0"><span class="ci-main"><span class="cibadge soft" role="img" aria-label="non-required check failing, 1 failed" title="1 non-required failed">1</span></span><span class="ci-marks"><span role="img" aria-label="merge conflict with base" title="merge conflict with base">🔀</span></span></td>`,
 		`<span role="img" aria-label="no CI">—</span></span><span class="ci-marks"><span role="img" aria-label="merge conflict with base" title="merge conflict with base">🔀</span></span>`,
-		`<span class="cibadge ok" role="img" aria-label="CI passing, 7 passed" title="7 passed">7</span>`,
-		`<td data-label="CI" class="ci green"><span class="ci-main"><span role="img" aria-label="CI passing">🟢</span></span><span class="ci-marks"></span></td>`,
+		`<td data-label="CI" class="ci green" data-passes="7"><span class="ci-main"><span class="cibadge ok" role="img" aria-label="CI passing, 7 passed" title="7 passed">7</span>`,
+		`<td data-label="CI" class="ci green" data-passes="0"><span class="ci-main"><span role="img" aria-label="CI passing">🟢</span></span><span class="ci-marks"></span></td>`,
 		`<span role="img" aria-label="CI pending">🟡</span></span><span class="ci-marks"><span class="cibadge draft" role="img" aria-label="draft pull request" title="draft pull request">draft</span></span>`,
 		`<span aria-hidden="true">—</span></span><span class="ci-marks"><span class="cibadge done" role="img" aria-label="pull request merged" title="pull request merged">merged</span></span>`,
 	} {
@@ -4197,7 +4197,7 @@ func TestDashboardRendersMergeQueue(t *testing.T) {
 		{SessionID: "ejected-bare", Branch: "c", CI: "ejected"},
 	}})
 	for _, want := range []string{
-		`<td data-label="CI" class="ci ejected"><span class="ci-main"><span class="cibadge fail" role="img" aria-label="removed from merge queue: merge conflict" title="removed from merge queue: merge conflict">⏏</span></span><span class="ci-marks"></span></td>`,
+		`<td data-label="CI" class="ci ejected" data-passes="0"><span class="ci-main"><span class="cibadge fail" role="img" aria-label="removed from merge queue: merge conflict" title="removed from merge queue: merge conflict">⏏</span></span><span class="ci-marks"></span></td>`,
 		`<span class="cibadge fail" role="img" aria-label="removed from merge queue" title="removed from merge queue">⏏</span></span><span class="ci-marks"></span></td>`,
 	} {
 		if !strings.Contains(html, want) {
