@@ -519,6 +519,37 @@ func TestRosterEndpointHasNoPeerGate(t *testing.T) {
 	}
 }
 
+// The launcher crosses the wire, and only the two known values survive into a row:
+// any other peer string renders as unknown, never as text of its own.
+func TestWireRowLauncherRoundTrip(t *testing.T) {
+	now := time.Now()
+	for _, c := range []struct{ sent, want string }{
+		{"nono", "nono"}, {"claude", "claude"}, {"", ""}, {"<b>nono</b>", ""}, {"NONO", ""},
+	} {
+		w := toWireRow(Agent{SessionID: "s", Launcher: c.sent}, now)
+		if w.Launcher != c.sent {
+			t.Errorf("toWireRow launcher = %q, want %q", w.Launcher, c.sent)
+		}
+		if got := w.toAgent("peer:9", "peer", now).Launcher; got != c.want {
+			t.Errorf("toAgent(%q).Launcher = %q, want %q", c.sent, got, c.want)
+		}
+	}
+	html := mustRenderOverview(t, overviewData{AgentCount: 3, MachineCount: 1, Rows: []Agent{
+		{SessionID: "n", SourceApp: "a", Launcher: "nono"},
+		{SessionID: "c", SourceApp: "a", Launcher: "claude"},
+		{SessionID: "u", SourceApp: "a"},
+	}})
+	for _, want := range []string{
+		`<td data-label="launcher" data-sort-key="nono"><span title="launched in the nono sandbox">🔒 nono</span></td>`,
+		`<td data-label="launcher" data-sort-key="claude"><span title="launched as plain claude">🤖 claude</span></td>`,
+		`<td data-label="launcher" data-sort-key=""><span aria-hidden="true">—</span></td>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("overview missing %s", want)
+		}
+	}
+}
+
 func TestToWireRowPaneBlockLabel(t *testing.T) {
 	now := time.Now()
 	pane := toWireRow(Agent{BlockedOn: "pane %3", BlockedOnPane: "%3"}, now)
@@ -620,10 +651,10 @@ func TestOverviewRowShowsAppFirst(t *testing.T) {
 	if lbl := attrVal(cells[1].open, "data-label"); lbl != "branch" {
 		t.Errorf("second cell is %q, want the branch cell", lbl)
 	}
-	// The header lists the columns in the same order.
-	heads := tagTexts(sliceBetween(html, "<thead>", "</thead>"), "th")
-	if len(heads) < 2 || heads[0] != "app" || heads[1] != "branch" {
-		t.Errorf("header columns = %v; want app, branch, …", heads)
+	// The header lists the columns in the same order, keyed by each th's sort column.
+	ths := regexp.MustCompile(`<th\b[^>]*>`).FindAllString(sliceBetween(html, "<thead>", "</thead>"), -1)
+	if len(ths) < 2 || attrVal(ths[0], "data-sort") != "app" || attrVal(ths[1], "data-sort") != "branch" {
+		t.Errorf("header th tags = %v; want app, branch, …", ths)
 	}
 }
 
@@ -673,7 +704,7 @@ func TestOverviewSignatureCoversRenderedFields(t *testing.T) {
 			SessionID: "s1", SourceApp: "app", Branch: "br", Worktree: "wt", Rebasing: true,
 			TmuxSession: "ts", ClaudeName: "cn",
 			Status: statusSubagents, StatusRank: 3, WaitingOn: "2 agents", WaitingOnDetail: "1 agent, 1 shell",
-			SubagentSince: now.Unix() - 90, Doing: "editing", DoingActive: true, Model: "claude-opus-4-8",
+			SubagentSince: now.Unix() - 90, Doing: "editing", DoingActive: true, Model: "claude-opus-4-8", Launcher: "nono",
 			CI: "green", CIPasses: 2, CIConflict: true, CIDraft: true, BlockedOn: "bo", IdleSecs: 30,
 		},
 		{SessionID: "s2", SourceApp: "app", BranchGuess: "bg", Status: statusWorking},
@@ -1292,15 +1323,6 @@ func attrVal(tag, name string) string {
 // count as a <col>).
 func countTag(s, name string) int {
 	return len(regexp.MustCompile(`<`+regexp.QuoteMeta(name)+`[\s/>]`).FindAllString(s, -1))
-}
-
-// tagTexts returns the trimmed text content of each <name>…</name> element in s.
-func tagTexts(s, name string) []string {
-	var out []string
-	for _, m := range regexp.MustCompile(`(?s)<`+regexp.QuoteMeta(name)+`\b[^>]*>(.*?)</`+regexp.QuoteMeta(name)+`>`).FindAllStringSubmatch(s, -1) {
-		out = append(out, textOf(m[1]))
-	}
-	return out
 }
 
 // textOf strips tags and collapses whitespace to the visible text of a fragment.

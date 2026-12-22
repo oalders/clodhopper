@@ -150,6 +150,13 @@ func TestE2ESeed(t *testing.T) {
 		if ev.SessionID == "e2e-approval-0000-1111-2222-333333333333" || ev.SessionID == "e2e-queued-approval-0000-1111-2222-333333333333" {
 			ev.TmuxSession = "overlong-tmux-session-name-that-scrolls-into-view"
 		}
+		// overview.spec.ts sorts by launcher: two nono sessions, one plain claude, the rest unknown.
+		switch ev.SessionID {
+		case "e2e-shellstuck-0000-1111-2222-333333333333", "e2e-background-0000-1111-2222-333333333333":
+			ev.Launcher = "nono"
+		case "e2e-idle-0000-1111-2222-333333333333":
+			ev.Launcher = "claude"
+		}
 		if err := insertEvent(db, ev); err != nil {
 			t.Fatal(err)
 		}
