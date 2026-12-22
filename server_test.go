@@ -3933,7 +3933,6 @@ func TestDashboardRendersCIDetail(t *testing.T) {
 	}
 }
 
-// A change in fail count, pass count, conflict, draft, done or queue position alone must repaint.
 // The overview's CI sort weighs a row by the passes its badge shows, so a row whose
 // badge shows no pass count weighs 0 whatever passes it carries.
 func TestCICellWeighsOnlyShownPasses(t *testing.T) {
@@ -3950,6 +3949,7 @@ func TestCICellWeighsOnlyShownPasses(t *testing.T) {
 	}
 }
 
+// A change in fail count, pass count, conflict, draft, done or queue position alone must repaint.
 func TestViewSignature_TracksCIDetail(t *testing.T) {
 	base := dashboardData{Agents: []Agent{{SessionID: "s1", CI: "failing", CIFails: 1}}}
 	more := dashboardData{Agents: []Agent{{SessionID: "s1", CI: "failing", CIFails: 2}}}
