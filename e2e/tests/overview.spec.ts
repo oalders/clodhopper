@@ -189,13 +189,15 @@ test('every sort header and launcher cell shows whole on a desktop table', async
   expect(clipped).toEqual([]);
   // The seed always has a marked CI cell, so the table is ci-m1/ci-m2; a board with none
   // drops that class and the CI column falls back to its narrowest width. Check that too.
-  const bareClipped = await page.locator('table.roster').evaluate((t) => {
+  const bare = await page.locator('table.roster').evaluate((t) => {
+    const th = t.querySelector('thead th[data-sort="ci"]')!;
+    const before = th.getBoundingClientRect().width;
     t.classList.remove('ci-m1', 'ci-m2');
     t.classList.add('ci-m0');
-    const th = t.querySelector('thead th[data-sort="ci"]')!;
-    return th.scrollWidth > th.clientWidth;
+    return { before, after: th.getBoundingClientRect().width, clipped: th.scrollWidth > th.clientWidth };
   });
-  expect(bareClipped).toBe(false);
+  expect(bare.after).toBeLessThan(bare.before); // the narrower unmarked width really applied
+  expect(bare.clipped).toBe(false);
 });
 
 test('the doing column keeps real width on a medium window and the wrapper scrolls instead', async ({ page }) => {
@@ -226,6 +228,15 @@ test('the phone card does not overflow sideways and keeps a 44px board link', as
   const box = await page.locator('td.link a').first().boundingBox();
   expect(box!.width).toBeGreaterThanOrEqual(44);
   expect(box!.height).toBeGreaterThanOrEqual(44);
+  // The launcher cell shares the link's card row: it must sit whole to the link's left.
+  const overlaps = await page.locator('table.roster tbody tr[data-group]').evaluateAll((trs) =>
+    trs.filter((tr) => {
+      const l = tr.querySelector('td[data-label="launcher"]')!;
+      const k = tr.querySelector('td.link')!.getBoundingClientRect();
+      return l.scrollWidth > l.clientWidth || l.getBoundingClientRect().right > k.left + 1;
+    }).length,
+  );
+  expect(overlaps).toBe(0);
 });
 
 // (a) The page's own script and stylesheet source must live in <script>/<style>,

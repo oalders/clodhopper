@@ -3914,7 +3914,14 @@ func TestDashboardRendersCIDetail(t *testing.T) {
 		{SessionID: "allskipped", Branch: "e", CI: "green"},
 		{SessionID: "draft", Branch: "f", CI: "pending", CIDraft: true},
 		{SessionID: "merged", Branch: "g", CIDone: "merged"},
+		// The CI sort weighs a row by the passes its badge shows, so a row whose badge
+		// shows none (failing, or queued) weighs 0 whatever passes it carries.
+		{SessionID: "redpasses", Branch: "h", CI: "failing", CIFails: 1, CIPasses: 9},
+		{SessionID: "queuedpasses", Branch: "i", CI: "green", CIPasses: 9, CIQueue: "queued", CIQueuePos: 2},
 	}})
+	if strings.Contains(html, `data-passes="9"`) {
+		t.Errorf("a row whose badge shows no pass count still weighs its passes in:\n%s", html)
+	}
 	for _, want := range []string{
 		`<span class="ci-main"><span class="cibadge fail" role="img" aria-label="CI failing, 3 failed" title="3 failed">3</span></span><span class="ci-marks"></span>`,
 		`<td data-label="CI" class="ci soft-failing" data-passes="0"><span class="ci-main"><span class="cibadge soft" role="img" aria-label="non-required check failing, 1 failed" title="1 non-required failed">1</span></span><span class="ci-marks"><span role="img" aria-label="merge conflict with base" title="merge conflict with base">🔀</span></span></td>`,
