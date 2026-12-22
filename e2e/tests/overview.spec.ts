@@ -229,14 +229,18 @@ test('the phone card does not overflow sideways and keeps a 44px board link', as
   expect(box!.width).toBeGreaterThanOrEqual(44);
   expect(box!.height).toBeGreaterThanOrEqual(44);
   // The launcher cell shares the link's card row: it must sit whole to the link's left.
-  const overlaps = await page.locator('table.roster tbody tr[data-group]').evaluateAll((trs) =>
-    trs.filter((tr) => {
+  const launchers = await page.locator('table.roster tbody tr[data-group]').evaluateAll((trs) => {
+    // A hidden cell has a zero rect and would pass trivially, so count only shown ones.
+    const shown = trs.filter((tr) => tr.querySelector('td[data-label="launcher"]')!.getBoundingClientRect().width > 0);
+    const bad = shown.filter((tr) => {
       const l = tr.querySelector('td[data-label="launcher"]')!;
       const k = tr.querySelector('td.link')!.getBoundingClientRect();
       return l.scrollWidth > l.clientWidth || l.getBoundingClientRect().right > k.left + 1;
-    }).length,
-  );
-  expect(overlaps).toBe(0);
+    });
+    return { shown: shown.length, bad: bad.map((tr) => tr.id) };
+  });
+  expect(launchers.shown).toBeGreaterThan(0);
+  expect(launchers.bad).toEqual([]);
 });
 
 // (a) The page's own script and stylesheet source must live in <script>/<style>,
