@@ -70,7 +70,8 @@ type wireRow struct {
 	WaitingOnDetail string `json:"waiting_on_detail"`
 	SubagentSecs    int    `json:"subagent_secs"`
 
-	Model string `json:"model"` // the aggregator derives label and tier with modelLabel
+	Model    string `json:"model"`    // the aggregator derives label and tier with modelLabel
+	Launcher string `json:"launcher"` // "nono", "claude" or ""; toAgent drops any other value
 
 	CI            string `json:"ci"`
 	CIFails       int    `json:"ci_fails"`
@@ -95,8 +96,8 @@ func toWireRow(a Agent, now time.Time) wireRow {
 		TmuxSession: a.TmuxSession, ClaudeName: a.ClaudeName,
 		Status: a.Status, StatusRank: a.StatusRank, Doing: a.Doing, DoingActive: a.DoingActive,
 		IdleSecs: a.IdleSecs, WaitingOn: a.WaitingOn, WaitingOnDetail: a.WaitingOnDetail,
-		Model: a.Model,
-		CI:    a.CI, CIFails: a.CIFails, CIPasses: a.CIPasses, CIConflict: a.CIConflict,
+		Model: a.Model, Launcher: a.Launcher,
+		CI: a.CI, CIFails: a.CIFails, CIPasses: a.CIPasses, CIConflict: a.CIConflict,
 		CIDraft: a.CIDraft, CIDone: a.CIDone, CIQueue: a.CIQueue, CIQueuePos: a.CIQueuePos,
 		CIQueueStuck: a.CIQueueStuck, CIQueueReason: a.CIQueueReason,
 		BlockedOn: a.BlockedOn,
@@ -132,6 +133,10 @@ func (wr wireRow) toAgent(entry, label string, now time.Time) Agent {
 		MachineLink:  "http://" + entry + "/",
 	}
 	a.ModelLabel, a.ModelTier = modelLabel(a.Model)
+	// Only the two known launchers survive, so a peer string never reaches the page as one.
+	if wr.Launcher == "nono" || wr.Launcher == "claude" {
+		a.Launcher = wr.Launcher
+	}
 	a.IdleSecs = wr.IdleSecs
 	a.Idle = humanizeSeconds(wr.IdleSecs)
 	a.IdleSince = now.Unix() - int64(wr.IdleSecs)
@@ -560,7 +565,7 @@ func overviewSignature(d overviewData) string {
 			a.Status, a.WaitingOn, a.WaitingOnDetail, a.Doing, a.DoingActive, a.Model,
 			a.CIFails, a.CIPasses, a.CIConflict, a.CIDraft, a.CIDone, a.CIQueue, a.CIQueuePos, a.CIQueueStuck, a.CIQueueReason,
 			a.CI)
-		fmt.Fprintf(h, ":%q", a.BlockedOn)
+		fmt.Fprintf(h, ":%q:%q", a.BlockedOn, a.Launcher)
 	}
 	for _, n := range d.Notices {
 		fmt.Fprintf(h, "|u:%q:%q:%t", n.Entry, n.Reason, n.Local)
